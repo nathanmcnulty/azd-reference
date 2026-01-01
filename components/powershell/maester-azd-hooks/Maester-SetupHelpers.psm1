@@ -319,9 +319,41 @@ function Import-MaesterGraphCoordinator {
   $sourcePath = Join-Path $PSScriptRoot '../graph-delegated-authentication/Azd.GraphAuthentication.psd1'
   $modulePath = if (Test-Path -LiteralPath $vendorPath) { $vendorPath } else { $sourcePath }
   if (-not (Test-Path -LiteralPath $modulePath)) {
-    throw 'Synchronize graph-delegated-authentication 1.1.0 alongside maester-azd-hooks before setup.'
+    throw 'Synchronize graph-delegated-authentication 1.2.0 alongside maester-azd-hooks before setup.'
   }
   Import-Module $modulePath -ErrorAction Stop
+}
+
+function Get-MaesterFunction22Contract {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$PermissionProfile, [bool]$IncludeMailSend = $false)
+  Assert-Maester22PermissionProfile $PermissionProfile $PermissionProfile
+  $file = Join-Path $PSScriptRoot 'Maester-Function22.json'
+  $bytes = [IO.File]::ReadAllBytes($file)
+  $hash = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($bytes))
+  if ($hash -cne '9c26409fc3bfaa33ad7f4c2f2167add493caf3710f8097e0843a80875562e80a') { throw 'Function permission contract digest mismatch.' }
+  $data = ConvertFrom-MaesterExactJsonObject ([Text.Encoding]::UTF8.GetString($bytes))
+  $roles = $data.applicationRoles
+  if ($IncludeMailSend) { $roles.Add('Mail.Send', $data.optionalMail['Mail.Send']) }
+  [ordered]@{
+    id=$data.id; sha256=$hash; maesterVersion=$data.maesterVersion; targetType=$data.targetType
+    profile=$PermissionProfile; includeMailSend=$IncludeMailSend; roles=$roles
+  }
+}
+
+function Get-MaesterFunctionSetupScopes {
+  param([switch]$Apply)
+  'Application.Read.All'
+  if ($Apply) { 'AppRoleAssignment.ReadWrite.All' }
+}
+
+function Assert-MaesterFunctionSession {
+  param([string]$TenantId, [switch]$Apply)
+  $s = $script:MaesterGraphSession
+  if (-not (Test-MaesterGraphSession -TenantId $TenantId) -or -not $s['VerifySetupClient'] -or
+      -not $s['ExpectedSetupPrincipalId'] -or ($Apply -and 'AppRoleAssignment.ReadWrite.All' -cnotin $s.Scopes)) {
+    throw 'The Function planner requires an existing verified Function session.'
+  }
 }
 
 function Assert-GraphAccess {
@@ -332,7 +364,8 @@ function Assert-GraphAccess {
     [string]$ClientId = $env:MAESTER_SETUP_CLIENT_ID,
     [string]$ExpectedAccount = $env:MAESTER_SETUP_ACCOUNT,
     [switch]$AllowInteractive,
-    [switch]$AllowContextReplacement
+    [switch]$AllowContextReplacement,
+    [ValidateSet('Review','Apply')][string]$FunctionAccess
   )
 
   $script:MaesterGraphSession = $null
@@ -357,7 +390,16 @@ function Assert-GraphAccess {
     AllowInteractive = $AllowInteractive
     AllowContextReplacement = $AllowContextReplacement
   }
-  $null = Connect-AzdGraphSession @connection
+  if ($FunctionAccess) {
+    $expected = @(Get-MaesterFunctionSetupScopes -Apply:($FunctionAccess -ceq 'Apply'))
+    if ($AllowInteractive -or $AllowContextReplacement -or $FunctionAccess -cnotin 'Review','Apply' -or
+        $Scopes.Count -ne $expected.Count -or ($requiredScopes -join ',') -cne ($expected -join ',')) {
+      throw 'Unexpected Function setup authority.'
+    }
+    $connection.VerifySetupClient = $true
+    $connection.ProbeUri = "/v1.0/servicePrincipals(appId='$clientGuid')?`$select=id,appId,appOwnerOrganizationId"
+  }
+  $verified = Connect-AzdGraphSession @connection
 
   # A custom client id alone is insufficient: reject an app owned by another
   # tenant or an application that is not configured as a single-tenant public client.
@@ -372,6 +414,19 @@ function Assert-GraphAccess {
       [string]$applications.value[0].signInAudience -cne 'AzureADMyOrg' -or
       'http://localhost' -notin @($applications.value[0].publicClient.redirectUris)) {
     throw 'The selected setup client must be a tenant-owned, single-tenant public client with the localhost redirect URI. Ask an authorized administrator to complete bootstrap.'
+  }
+  if ($FunctionAccess) {
+    if ($servicePrincipals.value -isnot [array] -or $applications.value -isnot [array] -or
+        $servicePrincipals.PSObject.Properties['@odata.nextLink'] -or $applications.PSObject.Properties['@odata.nextLink'] -or
+        $servicePrincipals.value[0].id -isnot [string] -or $servicePrincipals.value[0].id -ine $verified.setupPrincipalId -or
+        $applications.value[0].publicClient.redirectUris -isnot [array] -or
+        'http://localhost' -cnotin $applications.value[0].publicClient.redirectUris) {
+      throw 'Function setup client proof is incomplete.'
+    }
+    $connection.ExpectedSetupPrincipalId = $verified.setupPrincipalId
+    $null = Connect-AzdGraphSession @connection
+    $script:MaesterGraphSession = $connection
+    return
   }
   $script:MaesterGraphSession = @{
     TenantId = $tenantGuid
@@ -425,6 +480,12 @@ function Invoke-GraphRestRequest {
   }
   # No reconnect or context replacement at a write boundary. A changed client,
   # account, tenant, cloud, context scope or scope set fails closed before the request.
+  if ($script:MaesterGraphSession['VerifySetupClient'] -and $Method -ne 'GET') {
+    Assert-MaesterFunctionSession -TenantId $TenantId -Apply
+    if ($Method -cne 'POST' -or $parsed.AbsolutePath -cnotmatch '^/v1[.]0/servicePrincipals/[a-f0-9-]{36}/appRoleAssignments$') {
+      throw 'Unexpected Function setup operation.'
+    }
+  }
   $null = Connect-AzdGraphSession @script:MaesterGraphSession
   $invokeParams = @{ Method = $Method; Uri = $Uri; OutputType = 'PSObject'; ErrorAction = 'Stop' }
   if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {

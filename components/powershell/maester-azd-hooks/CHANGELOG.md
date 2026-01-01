@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.5.0
+
+- Propose an explicit Function-only Maester 2.2.0 managed identity contract with five reads, optional mail, verified setup session, independent approval and journal requirements. The shared profiles remain unchanged. This path requires graph-delegated-authentication 1.2.0.
+
 ## 4.4.8
 
 - Review an optional create observation against the original Pending receipt. Report the current group marker separately and retain the block on every recovery action.

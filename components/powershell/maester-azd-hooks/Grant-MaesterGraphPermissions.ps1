@@ -24,6 +24,11 @@ param(
 
   [string]$ApprovedPlanHash,
 
+  [string]$FunctionContractId,
+  [string]$FunctionResourceId,
+  [string]$FunctionOwnershipId,
+  [string]$FunctionReviewSha256,
+
   [ValidateSet('ManagedIdentity', 'FederatedApplication')]
   [string]$TargetType = 'ManagedIdentity',
 
@@ -49,6 +54,21 @@ if ($MaesterVersion -ceq '2.2.0') {
 } elseif ($PermissionProfile -notin @('Minimal', 'Full', 'Extended')) {
   throw 'Unsupported Maester permission profile. Choose Minimal, Full, or Extended.'
 }
+$functionMode = @($PSBoundParameters.Keys | Where-Object { $_ -like 'Function*' }).Count -gt 0
+if ($functionMode) {
+  $owner = [guid]::Empty
+  $subscription = [guid]::Empty
+  if ($MaesterVersion -cne '2.2.0' -or $TargetType -cne 'ManagedIdentity' -or $IncludeReportSettingsWrite -or
+      -not $PSBoundParameters.ContainsKey('PermissionProfile') -or -not $PSBoundParameters.ContainsKey('AppRoleValues') -or
+      -not $AppRoleValues.Count -or $FunctionResourceId -cnotmatch '\A/subscriptions/[a-f0-9-]{36}/resourceGroups/[\w().-]+/providers/Microsoft.Web/sites/[A-Za-z0-9-]+\z' -or
+      -not [guid]::TryParseExact($FunctionResourceId.Split('/')[2],'D',[ref]$subscription) -or $subscription -eq [guid]::Empty -or
+      -not [guid]::TryParseExact($FunctionOwnershipId,'D',[ref]$owner) -or $owner -eq [guid]::Empty -or
+      $FunctionReviewSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($Apply -and $null -eq $OwnershipSession)) {
+    throw 'Invalid Function contract, target, approval or journal.'
+  }
+  $functionContract = Get-MaesterFunction22Contract -PermissionProfile $PermissionProfile -IncludeMailSend $IncludeMailSend
+  if ($FunctionContractId -cne $functionContract.id) { throw 'Unsupported Function contract identity.' }
+}
 $manifestPath = Join-Path $PSScriptRoot 'Maester-GraphPermissions.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
 if ($manifest.schemaVersion -cne '1.0' -or $manifest.maesterVersion -cne '2.3.0' -or
@@ -67,6 +87,11 @@ if ($MaesterVersion -ceq '2.2.0') {
   $allowedRoles = @($manifest.profiles[$PermissionProfile])
   if ($IncludeMailSend) { $allowedRoles += @($manifest.optionalCapabilities.MailSend) }
   if ($IncludeReportSettingsWrite) { $allowedRoles += @($manifest.optionalCapabilities.ReportSettingsWrite) }
+}
+if ($functionMode) {
+  # This is a distinct operation contract. Never union it with a general profile.
+  $allowedRoles = @($functionContract.roles.Keys)
+  if ($AppRoleValues.Count -ne @($AppRoleValues | Sort-Object -Unique).Count) { throw 'Duplicate Function role.' }
 }
 foreach ($roleValue in $AppRoleValues) {
   if ($MaesterVersion -ceq '2.2.0' -and [Array]::IndexOf($allowedRoles, $roleValue) -lt 0) {
@@ -259,7 +284,10 @@ $PrincipalObjectId = $principalGuid.ToString()
 Import-Module (Join-Path $PSScriptRoot 'Maester-SetupHelpers.psm1')
 # A caller can initialize a broader, explicitly selected setup union once. This
 # standalone command also reuses only an already authorized matching session.
-if (-not (Test-MaesterGraphSession -TenantId $TenantId)) {
+if ($functionMode) {
+  Assert-MaesterFunctionSession -TenantId $TenantId -Apply:$Apply
+  $setupClient = Get-MaesterGraphSetupClientId -TenantId $TenantId
+} elseif (-not (Test-MaesterGraphSession -TenantId $TenantId)) {
   Assert-GraphAccess -TenantId $TenantId -Scopes (Get-MaesterSetupScopes)
 }
 # Reuse the caller's consent module so nested planning preserves its approval commands.
@@ -269,6 +297,14 @@ if ($TargetType -ceq 'FederatedApplication') { $principalSelect += ',appOwnerOrg
 $principal = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${PrincipalObjectId}?`$select=$principalSelect" -TenantId $TenantId -PreserveDateStrings:($TargetType -ceq 'FederatedApplication')
 Assert-MaesterGraphStringProperties -Object $principal -Properties @('id', 'appId', 'servicePrincipalType')
 $targetProvenance = [ordered]@{ targetType = $TargetType; applicationId = $principal.appId }
+if ($functionMode) {
+  if ($principal.appId -ieq $setupClient -or $PrincipalObjectId -ieq $setupClient) { throw 'Setup and Function identities must be distinct.' }
+  $targetProvenance.functionContract = $functionContract
+  $targetProvenance.functionResourceId = $FunctionResourceId
+  $targetProvenance.ownershipId = $FunctionOwnershipId
+  $targetProvenance.setupClientId = $setupClient
+  $targetProvenance.reviewSha256 = $FunctionReviewSha256
+}
 if ($TargetType -ceq 'ManagedIdentity') {
   if ([string]$principal.id -ine $PrincipalObjectId -or [string]$principal.servicePrincipalType -cne 'ManagedIdentity') {
     throw 'Assessment application roles may only target the explicitly selected managed identity, never the setup client.'
@@ -331,7 +367,12 @@ $requestedRoles = @(
     if ($match.Count -ne 1) {
       throw "Exactly one enabled application role '$appRoleValue' must exist on Microsoft Graph."
     }
-    if (-not $manifest.applicationRoles.ContainsKey($appRoleValue) -or
+    if ($functionMode) {
+      if ($match[0].value -cne $appRoleValue -or $match[0].id -isnot [string] -or
+          $match[0].id -ine $functionContract.roles[$appRoleValue] -or
+          $match[0].isEnabled -isnot [bool] -or $match[0].allowedMemberTypes -isnot [array] -or
+          'Application' -cnotin $match[0].allowedMemberTypes) { throw 'Function application role identifier mismatch.' }
+    } elseif (-not $manifest.applicationRoles.ContainsKey($appRoleValue) -or
         [string]$match[0].id -ine [string]$manifest.applicationRoles[$appRoleValue].applicationRoleId) {
       throw "Application role '$appRoleValue' does not match the reviewed manifest identifier."
     }
@@ -344,6 +385,16 @@ $missingRoles = @($requestedRoles | Where-Object {
     $_.principalId -eq $PrincipalObjectId -and $_.resourceId -eq $resourceServicePrincipal.id -and $_.appRoleId -eq $roleId
   }).Count
 })
+if ($functionMode) {
+  $delta = @(foreach ($entry in $functionContract.roles.GetEnumerator()) {
+    if (-not @($existingAssignmentList | Where-Object {
+      $_.principalId -ieq $PrincipalObjectId -and $_.resourceId -ieq $resourceServicePrincipal.id -and $_.appRoleId -ieq $entry.Value
+    }).Count) { $entry.Key }
+  })
+  if ($delta.Count -ne $AppRoleValues.Count -or @($delta | Where-Object { $_ -cnotin $AppRoleValues }).Count) {
+    throw 'Function delta requires exact assigned roles and every missing operation. Review existing alternatives separately.'
+  }
+}
 # A narrower desired profile does not revoke previously granted capabilities.
 # Show their effective permission surface, including optional writes, during review.
 $existingGraphRoles = @(
@@ -391,6 +442,11 @@ if ($null -ne $OwnershipSession) {
     throw 'The ownership journal contains unresolved operations. Resolve them before granting more access.'
   }
   $binding = $journal.binding
+  if ($functionMode -and ($binding.solutionName -cne 'function-app' -or
+      $binding.runtimeResourceId -ine $FunctionResourceId -or
+      -not $FunctionResourceId.StartsWith("$($binding.resourceGroupId)/providers/Microsoft.Web/sites/", [StringComparison]::OrdinalIgnoreCase))) {
+    throw 'Function journal must match the exact runtime resource.'
+  }
   $hasExplicitBinding = $binding.Contains('runtimePrincipalId')
   $boundPrincipalMatches = $hasExplicitBinding -and $binding.runtimePrincipalId -ieq $PrincipalObjectId
   if ($TargetType -ceq 'FederatedApplication') {
