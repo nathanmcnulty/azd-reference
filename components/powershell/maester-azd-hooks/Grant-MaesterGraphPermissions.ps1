@@ -42,7 +42,10 @@ param(
   $OwnershipSession,
 
   [ValidateSet('2.2.0', '2.3.0')]
-  [string]$MaesterVersion = '2.3.0'
+  [string]$MaesterVersion = '2.3.0',
+
+  [ValidateSet('Common','FunctionReview','FunctionApply')]
+  [string]$PlannerMode = 'Common'
 )
 
 $TargetType = if ($TargetType -ieq 'FederatedApplication') { 'FederatedApplication' } else { 'ManagedIdentity' }
@@ -54,7 +57,12 @@ if ($MaesterVersion -ceq '2.2.0') {
 } elseif ($PermissionProfile -notin @('Minimal', 'Full', 'Extended')) {
   throw 'Unsupported Maester permission profile. Choose Minimal, Full, or Extended.'
 }
-$functionMode = @($PSBoundParameters.Keys | Where-Object { $_ -like 'Function*' }).Count -gt 0
+$functionMode = $PlannerMode -cin 'FunctionReview','FunctionApply'
+$hasFunctionParameters = @($PSBoundParameters.Keys | Where-Object { $_ -like 'Function*' }).Count -gt 0
+if ($PlannerMode -cnotin 'Common','FunctionReview','FunctionApply' -or $functionMode -ne $hasFunctionParameters -or
+    ($Apply -and $PlannerMode -ceq 'FunctionReview')) {
+  throw 'Explicit matching Function planner mode is required.'
+}
 if ($functionMode) {
   $owner = [guid]::Empty
   $subscription = [guid]::Empty
@@ -285,9 +293,9 @@ Import-Module (Join-Path $PSScriptRoot 'Maester-SetupHelpers.psm1')
 # A caller can initialize a broader, explicitly selected setup union once. This
 # standalone command also reuses only an already authorized matching session.
 if ($functionMode) {
-  Assert-MaesterFunctionSession -TenantId $TenantId -Apply:$Apply
+  Assert-MaesterFunctionSession -TenantId $TenantId -PlannerMode $PlannerMode
   $setupClient = Get-MaesterGraphSetupClientId -TenantId $TenantId
-} elseif (-not (Test-MaesterGraphSession -TenantId $TenantId)) {
+} elseif (-not (Test-MaesterGraphSession -TenantId $TenantId -CommonPlanner)) {
   Assert-GraphAccess -TenantId $TenantId -Scopes (Get-MaesterSetupScopes)
 }
 # Reuse the caller's consent module so nested planning preserves its approval commands.
@@ -299,6 +307,7 @@ Assert-MaesterGraphStringProperties -Object $principal -Properties @('id', 'appI
 $targetProvenance = [ordered]@{ targetType = $TargetType; applicationId = $principal.appId }
 if ($functionMode) {
   if ($principal.appId -ieq $setupClient -or $PrincipalObjectId -ieq $setupClient) { throw 'Setup and Function identities must be distinct.' }
+  $targetProvenance.plannerMode = 'Function'
   $targetProvenance.functionContract = $functionContract
   $targetProvenance.functionResourceId = $FunctionResourceId
   $targetProvenance.ownershipId = $FunctionOwnershipId
@@ -433,7 +442,13 @@ Assert-MaesterConsentPlanApproval -Plan $plan -ApprovedPlanHash $ApprovedPlanHas
 
 if ($null -ne $OwnershipSession) {
   Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -ErrorAction Stop
-  $journal = Get-MaesterOwnershipJournal -Session $OwnershipSession
+  $guard = @{}
+  if ($functionMode) { $guard.ExpectedFunctionOwnershipId = $plan.details.targetProvenance.ownershipId }
+  $journal = Get-MaesterOwnershipJournal -Session $OwnershipSession @guard
+  if (-not $functionMode -and $journal.binding.Contains('functionFirstGenerationId')) {
+    throw 'A first-generation Function journal cannot authorize a common grant.'
+  }
+  if ($functionMode -and $journal.records.Count) { throw 'Function setup requires an unused journal.' }
   if ($journal.binding.tenantId -ine $TenantId -or
       $journal.binding.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId)) {
     throw 'The ownership journal does not match this Graph grant target.'
@@ -511,13 +526,24 @@ foreach ($role in $requestedRoles) {
     appRoleId   = $role.id
   } | ConvertTo-Json
 
-  $ownershipOperation = $null
-  if ($null -ne $OwnershipSession) {
-    $expected = @{ principalId = $PrincipalObjectId.ToLowerInvariant(); resourceId = ([string]$resourceServicePrincipal.id).ToLowerInvariant(); appRoleId = ([string]$role.id).ToLowerInvariant() }
-    $ownershipOperation = Start-MaesterOwnedOperation -Session $OwnershipSession -Key "graph-role:$($expected.principalId):$($expected.resourceId):$($expected.appRoleId)" `
-      -Kind GraphAppRoleAssignment -Ownership Created -PlanHash $plan.planHash -Expected $expected
+  if ($functionMode) {
+    $assignment = @{
+      PlannerMode=$PlannerMode; Plan=$plan; ApprovedPlanHash=$ApprovedPlanHash; Session=$OwnershipSession
+      ResourceId=$resourceServicePrincipal.id; RoleName=$role.value; RoleId=$role.id
+    }
+    $result = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -TenantId $TenantId -FunctionAssignment $assignment
+    $response = $result.Response
+    $ownershipOperation = $result.Operation
+    $expected = $ownershipOperation.expected
+  } else {
+    $ownershipOperation = $null
+    if ($null -ne $OwnershipSession) {
+      $expected = @{ principalId = $PrincipalObjectId.ToLowerInvariant(); resourceId = ([string]$resourceServicePrincipal.id).ToLowerInvariant(); appRoleId = ([string]$role.id).ToLowerInvariant() }
+      $ownershipOperation = Start-MaesterOwnedOperation -Session $OwnershipSession -Key "graph-role:$($expected.principalId):$($expected.resourceId):$($expected.appRoleId)" `
+        -Kind GraphAppRoleAssignment -Ownership Created -PlanHash $plan.planHash -Expected $expected
+    }
+    $response = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -Body $body -ContentType 'application/json' -TenantId $TenantId
   }
-  $response = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -Body $body -ContentType 'application/json' -TenantId $TenantId
   if ($null -ne $OwnershipSession) {
     # A missing/malformed response remains pending; never discover an ID by name
     # or automatically repeat the POST after an uncertain outcome.

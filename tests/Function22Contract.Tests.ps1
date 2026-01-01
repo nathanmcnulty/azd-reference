@@ -3,7 +3,7 @@ BeforeAll {
   $helper = Import-Module "$folder/Maester-SetupHelpers.psm1" -Force -PassThru
   $grant = "$folder/Grant-MaesterGraphPermissions.ps1"
   $request = @{
-    FunctionContractId='function-app/maester/2.2.0/v1'
+    PlannerMode='FunctionReview'; FunctionContractId='function-app/maester/2.2.0/v1'
     MaesterVersion='2.2.0'; PermissionProfile='Minimal'; AppRoleValues=@('Policy.Read.All')
     TenantId='11111111-1111-4111-8111-111111111111'; PrincipalObjectId='22222222-2222-4222-8222-222222222222'
     FunctionReviewSha256='a'*64; FunctionOwnershipId='33333333-3333-4333-8333-333333333333'
@@ -30,7 +30,12 @@ Describe 'Explicit Function 2.2.0 contract' {
   }
   It 'requires verified Function access without shared session fallback' {
     { & $grant @request } | Should -Throw '*existing verified Function session*'
-    { & $grant @request -Apply } | Should -Throw '*journal*'
+    { & $grant @request -Apply } | Should -Throw '*planner mode*'
+    $apply=$request.Clone()
+    $apply.PlannerMode='FunctionApply'
+    { & $grant @apply -Apply } | Should -Throw '*journal*'
+    $apply.Remove('PlannerMode')
+    { & $grant @apply } | Should -Throw '*planner mode*'
   }
   It 'rejects <field> before Graph' -ForEach @(
     @{field='FunctionContractId';bad='wrong';reason='*contract identity*'}

@@ -28,7 +28,7 @@ class MaesterOwnershipJournalSession : System.IDisposable {
 $script:JournalMaximumBytes = 2MB
 $script:JournalMaximumRecords = 512
 $script:JournalBindingFields = @('environmentName', 'tenantId', 'subscriptionId', 'solutionName', 'resourceGroupId', 'setupClientId')
-$script:JournalOptionalBindingFields = @('infrastructureOwnershipId', 'runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
+$script:JournalOptionalBindingFields = @('functionFirstGenerationId', 'infrastructureOwnershipId', 'runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
 $script:JournalKindContracts = @{
   GraphAppRoleAssignment = @{ expected = @('principalId', 'resourceId', 'appRoleId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
   DirectoryRoleAssignment = @{ expected = @('principalId', 'roleDefinitionId', 'directoryScopeId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
@@ -157,6 +157,15 @@ function Assert-MaesterJournalBinding {
   }
   Assert-MaesterJournalArmId $Binding.resourceGroupId $Binding.subscriptionId -ResourceGroupOnly
   foreach ($field in $script:JournalOptionalBindingFields) {
+    if ($field -ceq 'functionFirstGenerationId' -and $Binding.Contains($field)) {
+      Assert-MaesterJournalGuid $Binding[$field]
+      if ($Binding.solutionName -cne 'function-app' -or $Binding.Contains('infrastructureOwnershipId') -or
+          -not $Binding.Contains('runtimePrincipalId') -or -not $Binding.Contains('runtimeResourceId') -or
+          -not $Binding.runtimeResourceId.StartsWith("$($Binding.resourceGroupId)/providers/Microsoft.Web/sites/", [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'First-generation Function marker requires a dedicated Function binding without a generation switch.'
+      }
+      continue
+    }
     if ($Binding.Contains($field)) { Assert-MaesterJournalMetadataValue $field $Binding[$field] $Binding 'binding' '' }
   }
 }
@@ -657,6 +666,30 @@ function Assert-MaesterJournalPublicationChains {
   }
 }
 
+function Assert-MaesterFunctionReceipt {
+  param($Root, $Binding, [switch]$RequireStarted)
+  # The caller holds the journal lifecycle lock. Never use a generation suffix for this marker.
+  $infra = Import-Module (Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1') -PassThru -ErrorAction Stop
+  & $infra {
+    param($Root, $Binding, [bool]$RequireStarted)
+    $context = @{root=$Root; binding=@{
+      environmentName=$Binding.environmentName; solutionName=$Binding.solutionName
+      tenantId=$Binding.tenantId; subscriptionId=$Binding.subscriptionId; resourceGroupId=$Binding.resourceGroupId
+    }}
+    $active = Resolve-MaesterInfrastructureGeneration $context
+    $receipt = Read-MaesterInfrastructureReceipt $active
+    Assert-MaesterInfrastructurePath "$($active.path).terminal"
+    if ($active.generation -or (Test-Path -LiteralPath "$($active.path).terminal") -or
+        -not $receipt -or $receipt.state -cne 'Ready' -or
+        $receipt.ownershipId -cne $Binding.functionFirstGenerationId -or
+        $Binding.runtimeResourceId -inotIn $receipt.resourceIds -or
+        $receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $Root) -or
+        ($RequireStarted -and -not $receipt.externalSetupStarted)) {
+      throw 'The Function journal requires its matching first-generation Ready receipt and setup state.'
+    }
+  } $Root $Binding $RequireStarted.IsPresent
+}
+
 function Open-MaesterOwnershipJournal {
   [CmdletBinding()]
   param(
@@ -719,6 +752,9 @@ function Open-MaesterOwnershipJournal {
       throw 'A generation binding requires an active infrastructure generation checkpoint.'
     }
     if (Test-Path -LiteralPath "$infrastructurePath.terminal") { throw 'The selected ownership generation is completed down.' }
+    if ($bindingCopy.Contains('functionFirstGenerationId')) {
+      Assert-MaesterFunctionReceipt -Root $root -Binding $bindingCopy
+    }
     $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
     Assert-MaesterJournalSession $session | Out-Null
     if ([IO.File]::Exists($path)) { Read-MaesterJournalFile $session | Out-Null }
@@ -733,8 +769,14 @@ function Open-MaesterOwnershipJournal {
 
 function Get-MaesterOwnershipJournal {
   [CmdletBinding()]
-  param([Parameter(Mandatory)]$Session, [switch]$IncludeSnapshotDigest)
-  Assert-MaesterJournalSession $Session | Out-Null
+  param([Parameter(Mandatory)]$Session, [switch]$IncludeSnapshotDigest, [string]$ExpectedFunctionOwnershipId)
+  $binding = Assert-MaesterJournalSession $Session
+  if ($PSBoundParameters.ContainsKey('ExpectedFunctionOwnershipId')) {
+    if (-not $binding.Contains('functionFirstGenerationId') -or $binding.functionFirstGenerationId -cne $ExpectedFunctionOwnershipId) {
+      throw 'Function journal marker must equal the exact reviewed first-generation ownership ID.'
+    }
+    Assert-MaesterFunctionReceipt -Root $Session.Root -Binding $binding -RequireStarted
+  }
   return (Read-MaesterJournalFile $Session -IncludeSnapshotDigest:$IncludeSnapshotDigest)
 }
 

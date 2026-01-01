@@ -31,3 +31,28 @@ approval digest and supplies it for inclusion in the canonical plan. Apply
 requires the approved plan hash, an exact Function journal and post-write
 readback by the caller. A response is not final readiness. Preserve every
 uncertain outcome. Approval, native validation and release remain held.
+
+## Local defensive revision
+
+The caller must name FunctionReview or FunctionApply and retain the
+corresponding verified session. Common is still the default for ordinary
+callers. The common planner refuses either Function context. A preview
+inside the apply flow uses FunctionApply to recalculate the same plan.
+Only explicit apply with the current approval hash can authorize the
+planned delta. The plan binds the Function contract
+across both session phases. No human approval is inferred.
+
+The first-generation binding uses functionFirstGenerationId on the original
+journal path. It must agree with the reviewed ownership ID and a validated
+Ready infrastructure receipt. Setup registration checks that same ID under
+the infrastructure lock. An infrastructureOwnershipId still denotes a
+switched generation and cannot substitute for this marker. Older journals
+are never upgraded automatically.
+
+The coordinated transport rejects raw Function writes. For each assignment
+it validates plan integrity, the exact target, selected role tuple and
+locked journal, checks the started receipt again and constructs the body
+from the validated tuple. It creates the pending record itself before
+sending. An unresolved result still requires manual reconciliation.
+These checks assume trusted source and a trusted local filesystem. They
+do not provide a signature, tenant authorization or lifecycle readiness.

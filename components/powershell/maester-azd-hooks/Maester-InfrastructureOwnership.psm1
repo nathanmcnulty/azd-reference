@@ -991,9 +991,11 @@ function Unlock-MaesterInfrastructureLocks {
 function Register-MaesterExternalSetupStarted {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
-    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [guid]$ExpectedInfrastructureOwnershipId = [guid]::Empty)
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [guid]$ExpectedInfrastructureOwnershipId = [guid]::Empty,
+    [string]$ExpectedFunctionOwnershipId)
   $target = @{} + $PSBoundParameters
   $target.Remove('ExpectedInfrastructureOwnershipId')
+  $target.Remove('ExpectedFunctionOwnershipId')
   $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
@@ -1001,6 +1003,11 @@ function Register-MaesterExternalSetupStarted {
     if ($session.generation -and $ExpectedInfrastructureOwnershipId -eq [guid]::Empty) { throw 'External setup requires generation-aware setup journal binding.' }
     if (-not $session.generation -and $ExpectedInfrastructureOwnershipId -ne [guid]::Empty) { throw 'The approved setup generation is no longer selected.' }
     $receipt = Read-MaesterInfrastructureReceipt $session
+    if ($PSBoundParameters.ContainsKey('ExpectedFunctionOwnershipId') -and
+        ($SolutionName -cne 'function-app' -or $session.generation -or -not $receipt -or $receipt.externalSetupStarted -or
+         $receipt.ownershipId -cne $ExpectedFunctionOwnershipId -or $ExpectedFunctionOwnershipId -ceq [guid]::Empty.ToString())) {
+      throw 'Function setup requires the reviewed unused first-generation marker.'
+    }
     if (-not $receipt) {
       Write-Warning 'External setup is untracked by an infrastructure receipt. Automatic down remains blocked.'
       return [pscustomobject]@{ Tracked = $false; ExternalSetupStarted = $false }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.5.1
+
+- Separate Function Review and Apply planner modes from common sessions. Require the reviewed first-generation receipt ID, locked journal and approved assignment tuple for each Function request. The lifecycle hold remains.
+
 ## 4.5.0
 
 - Propose an explicit Function-only Maester 2.2.0 managed identity contract with five reads, optional mail, verified setup session, independent approval and journal requirements. The shared profiles remain unchanged. This path requires graph-delegated-authentication 1.2.0.

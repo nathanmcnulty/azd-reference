@@ -348,12 +348,15 @@ function Get-MaesterFunctionSetupScopes {
 }
 
 function Assert-MaesterFunctionSession {
-  param([string]$TenantId, [switch]$Apply)
+  param([string]$TenantId, [string]$PlannerMode)
   $s = $script:MaesterGraphSession
-  if (-not (Test-MaesterGraphSession -TenantId $TenantId) -or -not $s['VerifySetupClient'] -or
-      -not $s['ExpectedSetupPrincipalId'] -or ($Apply -and 'AppRoleAssignment.ReadWrite.All' -cnotin $s.Scopes)) {
+  if ($PlannerMode -cnotin 'FunctionReview','FunctionApply' -or
+      -not (Test-MaesterGraphSession -TenantId $TenantId) -or -not $s['VerifySetupClient'] -or
+      -not $s['ExpectedSetupPrincipalId']) {
     throw 'The Function planner requires an existing verified Function session.'
   }
+  $required = @(Get-MaesterFunctionSetupScopes -Apply:($PlannerMode -ceq 'FunctionApply'))
+  if (($s.Scopes -join ',') -cne ($required -join ',')) { throw 'Function planner mode differs from the verified session.' }
 }
 
 function Assert-GraphAccess {
@@ -441,7 +444,10 @@ function Assert-GraphAccess {
 
 function Test-MaesterGraphSession {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$TenantId)
+  param([Parameter(Mandatory)][string]$TenantId, [switch]$CommonPlanner)
+  if ($CommonPlanner -and $script:MaesterGraphSession -and $script:MaesterGraphSession['VerifySetupClient']) {
+    throw 'The common planner cannot reuse a Function session.'
+  }
   return $null -ne $script:MaesterGraphSession -and $TenantId -ieq $script:MaesterGraphSession.TenantId.ToString()
 }
 
@@ -462,7 +468,8 @@ function Invoke-GraphRestRequest {
     $Body,
     [string]$ContentType = 'application/json',
     [string]$TenantId,
-    [switch]$PreserveDateStrings
+    [switch]$PreserveDateStrings,
+    [hashtable]$FunctionAssignment
   )
 
   if ($null -eq $script:MaesterGraphSession) {
@@ -480,13 +487,55 @@ function Invoke-GraphRestRequest {
   }
   # No reconnect or context replacement at a write boundary. A changed client,
   # account, tenant, cloud, context scope or scope set fails closed before the request.
-  if ($script:MaesterGraphSession['VerifySetupClient'] -and $Method -ne 'GET') {
-    Assert-MaesterFunctionSession -TenantId $TenantId -Apply
-    if ($Method -cne 'POST' -or $parsed.AbsolutePath -cnotmatch '^/v1[.]0/servicePrincipals/[a-f0-9-]{36}/appRoleAssignments$') {
-      throw 'Unexpected Function setup operation.'
+  $isAssignment = $PSBoundParameters.ContainsKey('FunctionAssignment')
+  if ($isAssignment -or ($script:MaesterGraphSession['VerifySetupClient'] -and $Method -ne 'GET')) {
+    if (-not $isAssignment -or $FunctionAssignment.PlannerMode -cne 'FunctionApply' -or
+        $Method -cne 'POST' -or $PSBoundParameters.ContainsKey('Body') -or $PreserveDateStrings -or
+        $ContentType -cne 'application/json') {
+      throw 'Function writes require an explicitly planned assignment without a caller-provided body.'
+    }
+    Assert-MaesterFunctionSession -TenantId $TenantId -PlannerMode FunctionApply
+    Import-Module (Join-Path $PSScriptRoot 'Maester-ConsentPlan.psm1') -ErrorAction Stop
+    Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -ErrorAction Stop
+    $plan = $FunctionAssignment.Plan
+    Assert-MaesterConsentPlanApproval -Plan $plan -ApprovedPlanHash $FunctionAssignment.ApprovedPlanHash
+    $proof = $plan.details.targetProvenance
+    $contract = Get-MaesterFunction22Contract -PermissionProfile $plan.details.profile -IncludeMailSend $plan.details.includeMailSend
+    $role = $FunctionAssignment.RoleName
+    $resource = $FunctionAssignment.ResourceId
+    $roleId = $FunctionAssignment.RoleId
+    $principal = $plan.principalObjectId
+    $tuple = "$resource/$roleId/$role"
+    if ($plan.capability -cne 'GraphApplicationRoles' -or $plan.tenantId -ine $TenantId -or
+        $proof.plannerMode -cne 'Function' -or $proof.targetType -cne 'ManagedIdentity' -or
+        $proof.functionContract.id -cne $contract.id -or $proof.functionContract.sha256 -cne $contract.sha256 -or
+        $plan.details.maesterVersion -cne $contract.maesterVersion -or $plan.details.includeReportSettingsWrite -or
+        $proof.reviewSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+        $proof.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId) -or
+        $Uri -cne "https://graph.microsoft.com/v1.0/servicePrincipals/$principal/appRoleAssignments" -or
+        $role -isnot [string] -or $role -cnotin $contract.roles.Keys -or $roleId -isnot [string] -or
+        $roleId -cne $contract.roles[$role] -or $resource -isnot [string] -or
+        $tuple -cnotin $plan.desired -or $tuple -cnotin $plan.missing) {
+      throw 'Function assignment differs from the approved target or role tuple.'
     }
   }
   $null = Connect-AzdGraphSession @script:MaesterGraphSession
+  if ($isAssignment) {
+    # Re-read under the lifecycle lock after session validation. Each request
+    # creates its own pending operation. Never accept a caller-supplied pending ID.
+    $session = $FunctionAssignment.Session
+    $journal = Get-MaesterOwnershipJournal -Session $session -ExpectedFunctionOwnershipId $proof.ownershipId
+    $binding = $journal.binding
+    if ($binding.tenantId -ine $TenantId -or $binding.setupClientId -ine $proof.setupClientId -or
+        $binding.runtimeResourceId -ine $proof.functionResourceId -or $binding.runtimePrincipalId -ine $principal -or
+        @($journal.records | Where-Object {
+          $_.state -cne 'applied' -or $_.kind -cne 'GraphAppRoleAssignment' -or $_.planHash -cne $plan.planHash
+        }).Count) { throw 'Function assignment requires the matching journal and no unresolved operations.' }
+    $expected = @{principalId=$principal;resourceId=$resource.ToLowerInvariant();appRoleId=$roleId}
+    $operation = Start-MaesterOwnedOperation -Session $session -Key "graph-role:${principal}:${resource}:$roleId" -Kind GraphAppRoleAssignment -Ownership Created -PlanHash $plan.planHash -Expected $expected
+    $response = Invoke-MgGraphRequest -Method POST -Uri $Uri -Body ($expected | ConvertTo-Json -Compress) -ContentType 'application/json' -OutputType PSObject -ErrorAction Stop
+    return [pscustomobject]@{ Operation=$operation; Response=$response }
+  }
   $invokeParams = @{ Method = $Method; Uri = $Uri; OutputType = 'PSObject'; ErrorAction = 'Stop' }
   if ($PSBoundParameters.ContainsKey('Body') -and $null -ne $Body) {
     $invokeParams.Body = if ($Body -is [string]) { $Body } else { $Body | ConvertTo-Json -Depth 20 }
