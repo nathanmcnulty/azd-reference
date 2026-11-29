@@ -101,6 +101,8 @@ Describe 'Lab environment status' {
         $report = Get-Content -LiteralPath $script:outputPath -Raw | ConvertFrom-Json
         $report.accountValidation.subscriptions[0].status | Should -Be 'tenant-mismatch'
         $report.subscriptions[0].resourceCount | Should -BeNullOrEmpty
+        $report.subscriptions[0].extraGroupCount | Should -Be $null
+        $report.subscriptions[0].unmappedResourceCount | Should -Be $null
     }
 
     It 'rejects <CaseName> account evidence before counting fixture inventory' -ForEach @(
@@ -290,6 +292,10 @@ Describe 'Lab environment status' {
         $report.subscriptions[1].resourcesStatus | Should -Be 'unknown'
         $report.subscriptions[1].groupCount | Should -BeNullOrEmpty
         $report.subscriptions[1].resourceCount | Should -BeNullOrEmpty
+        $report.subscriptions[0].extraGroupCount | Should -Be 0
+        $report.subscriptions[0].unmappedResourceCount | Should -Be 0
+        $report.subscriptions[1].extraGroupCount | Should -Be $null
+        $report.subscriptions[1].unmappedResourceCount | Should -Be $null
     }
 
     It 'accepts ARM inventory IDs for the file subscription when subscriptionId is absent' {
@@ -455,6 +461,34 @@ Describe 'Lab environment status' {
         $report.untrackedResourceCount | Should -BeNullOrEmpty
         $report.findings | Should -Contain 'inventoryInconsistent:resourceGroupMissingFromGroupInventory'
         $report.subscriptions[0].resourceCount | Should -Be 1
+    }
+
+    It 'fails coverage for a declared group contradicted by the resource inventory' {
+        $groups = @([ordered]@{ name = 'rg-other' })
+        $resources = @(
+            [ordered]@{ name = 'orphan-one'; resourceGroup = 'rg-extra' }
+            [ordered]@{ name = 'orphan-two'; resourceGroup = 'RG-EXAMPLE-PILOT' }
+            [ordered]@{ name = 'other'; resourceGroup = 'rg-other' }
+        )
+        Write-LabInventoryFixture -Groups $groups -Resources $resources
+
+        { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -OutputPath $script:outputPath } | Should -Throw '*coverage is failed*'
+        $report = Get-Content -LiteralPath $script:outputPath -Raw | ConvertFrom-Json
+        $report.coverage | Should -Be 'failed'
+        $report.findings | Should -Contain 'inventoryInconsistent:resourceGroupMissingFromGroupInventory'
+        $environment = $report.solutions[0].environments[0]
+        $environment.coverageStatus | Should -Be 'failed'
+        $environment.presence | Should -Be 'unknown'
+        $environment.resourceCount | Should -Be $null
+        $environment.trackedResourceCount | Should -Be $null
+        $environment.untrackedResourceCount | Should -Be $null
+        $environment.tagDrift | Should -Be $null
+        $report.subscriptions[0].groupCount | Should -Be 1
+        $report.subscriptions[0].resourceCount | Should -Be 3
+        $report.subscriptions[0].extraGroupCount | Should -Be $null
+        $report.subscriptions[0].unmappedResourceCount | Should -Be $null
+        @($report.extraGroups).Count | Should -Be 0
+        @($report.unmappedResources).Count | Should -Be 0
     }
 
     It 'keeps declared tenant objects as tenant-only and never as resource presence' {

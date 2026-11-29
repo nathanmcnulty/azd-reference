@@ -389,6 +389,8 @@ foreach ($subscriptionId in $subscriptionIds) {
         accountStatus = $entryStatus
         groups = if ($entryStatus -eq 'validated') { $null } else { [pscustomobject]@{ status = 'failed'; data = @(); finding = 'accountValidationFailed' } }
         resources = if ($entryStatus -eq 'validated') { $null } else { [pscustomobject]@{ status = 'failed'; data = @(); finding = 'accountValidationFailed' } }
+        contradictedGroups = @{}
+        canClassify = $false
     }
 }
 if (@($accountValidation.subscriptions | Where-Object status -eq 'validated').Count -eq $subscriptionIds.Count) {
@@ -417,9 +419,12 @@ foreach ($subscriptionId in $subscriptionIds) {
         foreach ($resource in @($inventory.resources.data)) {
             $resourceGroup = Get-ResourceGroupName -InputObject $resource
             if (-not [string]::IsNullOrWhiteSpace([string] $resourceGroup) -and -not $inventoryGroupNames.ContainsKey([string] $resourceGroup)) {
-                $findings.Add('inventoryInconsistent:resourceGroupMissingFromGroupInventory')
-                break
+                $inventory.contradictedGroups[$resourceGroup] = $true
             }
+        }
+        $inventory.canClassify = $inventory.contradictedGroups.Count -eq 0
+        if (-not $inventory.canClassify) {
+            $findings.Add('inventoryInconsistent:resourceGroupMissingFromGroupInventory')
         }
     }
 }
@@ -451,7 +456,15 @@ foreach ($solution in @($registry.solutions)) {
         $resourceResult = if ($null -ne $inventory) { $inventory.resources } else { [pscustomobject]@{ status = 'failed'; data = @(); finding = 'subscriptionNotDeclared' } }
         $group = @($groupResult.data | Where-Object { [string] (Get-PropertyValue -InputObject $_ -Names @('name')) -ieq $expectedResourceGroup }) | Select-Object -First 1
         $resources = @($resourceResult.data | Where-Object { (Get-ResourceGroupName -InputObject $_) -ieq $expectedResourceGroup })
-        $coverageStatus = if (-not $subscriptionKnown) { 'failed' } elseif ($groupResult.status -ne 'complete' -or $resourceResult.status -ne 'complete') { if ($groupResult.status -eq 'failed' -or $resourceResult.status -eq 'failed') { 'failed' } else { 'unknown' } } else { 'complete' }
+        $coverageStatus = if (-not $subscriptionKnown -or $inventory.contradictedGroups.ContainsKey($expectedResourceGroup) -or $groupResult.status -eq 'failed' -or $resourceResult.status -eq 'failed') {
+            'failed'
+        }
+        elseif ($groupResult.status -ne 'complete' -or $resourceResult.status -ne 'complete') {
+            'unknown'
+        }
+        else {
+            'complete'
+        }
         if ($coverageStatus -ne 'complete') { $unknownCoverage = $true }
         $deployableKind = if ($solution.PSObject.Properties.Name -contains 'deployableKind') { [string] $solution.deployableKind } else { 'azure' }
         $presence = if (-not $subscriptionKnown) { 'unmapped' } elseif ([string]::IsNullOrWhiteSpace($expectedResourceGroup)) { if ($deployableKind -eq 'tenant') { 'tenant-only' } else { 'unmapped' } } elseif ($coverageStatus -ne 'complete') { 'unknown' } elseif ($null -ne $group) { 'present' } else { 'missing' }
@@ -487,7 +500,7 @@ foreach ($solution in @($registry.solutions)) {
 
 foreach ($subscriptionId in $subscriptionIds) {
     $inventory = $inventoryBySubscription[$subscriptionId]
-    if ($inventory.groups.status -ne 'complete' -or $inventory.resources.status -ne 'complete') { continue }
+    if (-not $inventory.canClassify) { continue }
     foreach ($group in @($inventory.groups.data)) {
         $groupName = [string] (Get-PropertyValue -InputObject $group -Names @('name'))
         if (-not $expectedGroupsBySubscription[$subscriptionId].ContainsKey($groupName)) {
@@ -521,8 +534,8 @@ $subscriptionReports = @(
             resourcesStatus = [string] $inventory.resources.status
             groupCount = if ($inventory.groups.status -eq 'complete') { @($inventory.groups.data).Count } else { $null }
             resourceCount = if ($inventory.resources.status -eq 'complete') { @($inventory.resources.data).Count } else { $null }
-            extraGroupCount = @($unmappedGroups | Where-Object subscriptionId -eq $subscriptionId).Count
-            unmappedResourceCount = @($unmappedResources | Where-Object subscriptionId -eq $subscriptionId).Count
+            extraGroupCount = if ($inventory.canClassify) { @($unmappedGroups | Where-Object subscriptionId -eq $subscriptionId).Count } else { $null }
+            unmappedResourceCount = if ($inventory.canClassify) { @($unmappedResources | Where-Object subscriptionId -eq $subscriptionId).Count } else { $null }
         }
     }
 )
