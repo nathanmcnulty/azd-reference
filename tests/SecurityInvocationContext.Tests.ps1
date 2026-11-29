@@ -94,6 +94,10 @@ Describe 'All-runner invocation contract preflight' {
     It 'rejects mixed compatible and <Kind> runners before any runner executes' -ForEach @(
         @{Kind='old simple';Code='param($InputPath,$OutputDirectory) throw "must not run"';Version='2.0'}
         @{Kind='old advanced';Code='[CmdletBinding()]param($InputPath,$OutputDirectory) throw "must not run"';Version='2.0'}
+        @{Kind='string context';Code='param($InputPath,$OutputDirectory,[string]$InvocationContext)';Version='2.0'}
+        @{Kind='array context';Code='param($InputPath,$OutputDirectory,[object[]]$InvocationContext)';Version='2.0'}
+        @{Kind='unresolved context type';Code='param($InputPath,$OutputDirectory,[UnknownFixtureType]$InvocationContext)';Version='2.0'}
+        @{Kind='unsupported context attribute';Code='param($InputPath,$OutputDirectory,[ValidateSet("example")]$InvocationContext)';Version='2.0'}
         @{Kind='unknown contract';Code='param($InputPath,$OutputDirectory,$InvocationContext) throw "must not run"';Version='3.0'}
     ) {
         Set-Content (Join-Path $root 'old.ps1') $Code
@@ -107,8 +111,28 @@ Describe 'All-runner invocation contract preflight' {
         Set-Content (Join-Path $root 'runner.ps1') '[CmdletBinding()]param($InputPath,$OutputDirectory) Set-Content (Join-Path $OutputDirectory "ran") "offline"'
         $configuration | ConvertTo-Json -Depth 5 | Set-Content $config
         { Invoke-SecurityBundle -BundleRoot $root -ConfigurationPath $config -InputDirectory $root -OutputDirectory $root -InvocationContext $context } | Should -Throw '*contract 2.0*'
+        $offlineContext=New-SecurityInvocationContext -Mode Offline -EvidenceRoot $root
+        { Invoke-SecurityBundle -BundleRoot $root -ConfigurationPath $config -InputDirectory $root -OutputDirectory $root -InvocationContext $offlineContext } | Should -Throw '*contract 2.0*'
+        Test-Path (Join-Path $root 'azd-first/ran') | Should -BeFalse
         Invoke-SecurityBundle -BundleRoot $root -ConfigurationPath $config -InputDirectory $root -OutputDirectory $root -Offline
         Get-Content (Join-Path $root 'azd-first/ran') | Should -Be offline
+    }
+    It 'preserves the immutable context with a <Kind> schema 2.0 runner in both offline parameter sets' -ForEach @(
+        @{Kind='untyped';Declaration=''}
+        @{Kind='object';Declaration='[object]'}
+        @{Kind='exact type';Declaration='[Collections.Immutable.ImmutableDictionary[string,string]]'}
+        @{Kind='read-only interface';Declaration='[Collections.Generic.IReadOnlyDictionary[string,string]]'}
+    ) {
+        $runnerCode='[CmdletBinding()]param($InputPath,$OutputDirectory,[Parameter(Mandatory)]'+$Declaration+'$InvocationContext) ,$InvocationContext'
+        Set-Content (Join-Path $root 'runner.ps1') $runnerCode
+        $configuration | ConvertTo-Json -Depth 5 | Set-Content $config
+        $paths=@{BundleRoot=$root;ConfigurationPath=$config;InputDirectory=$root;OutputDirectory=$root}
+        $offlineContext=New-SecurityInvocationContext -Mode Offline -EvidenceRoot $root
+        $received=Invoke-SecurityBundle @paths -InvocationContext $offlineContext
+        [object]::ReferenceEquals($received,$offlineContext) | Should -BeTrue
+        $received=Invoke-SecurityBundle @paths -Offline
+        $received.GetType() | Should -Be $offlineContext.GetType()
+        $received['mode'] | Should -BeExactly Offline
     }
     It 'passes the immutable context to an advanced contract runner and rejects mismatched roots' {
         $configuration | ConvertTo-Json -Depth 5 | Set-Content $config

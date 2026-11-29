@@ -181,7 +181,12 @@ Malformed, mutable, deserialized, missing, and unknown-version contexts fail
 closed. Runspaces pass the original concrete immutable object directly; this
 contract does not define serialization or remote-process transport.
 
-Runners propagate the exact `InvocationContext` to every evidence-reading helper.
+Declare `InvocationContext` as an untyped parameter or use a type assignable
+from the immutable dictionary, such as `[object]` or
+`[Collections.Generic.IReadOnlyDictionary[string,string]]`. The builder and
+dispatcher preflight every runner declaration. The context parameter supports
+`Parameter` and `Alias` attributes. Runners propagate the exact
+`InvocationContext` to every evidence-reading helper.
 `Resolve-SecurityEvidencePath -Path ... -InputDirectory ... -InvocationContext ...`
 accepts an existing file beneath the hosted evidence root, using platform-correct
 case comparison, and rejects sibling-prefix escapes, cross-invocation paths,

@@ -138,6 +138,7 @@ Describe 'Invocation-aware package capability' {
         @{Kind='old bundle';Fault='version'}
         @{Kind='missing contract declaration';Fault='declaration'}
         @{Kind='old advanced runner';Fault='runner'}
+        @{Kind='string context runner';Fault='string-context';Expected='*immutable context without conversion*'}
         @{Kind='missing source configuration';Fault='configuration'}
     ) {
         $root=Join-Path $TestDrive ('context-'+$Fault); New-PackageTestSource $root 'azd-context'
@@ -149,11 +150,12 @@ Describe 'Invocation-aware package capability' {
                 $configuration | ConvertTo-Json -Depth 5 | Set-Content "$root/security-bundle.json"
             }
             runner { Set-Content "$root/scripts/Invoke-Solution.ps1" '[CmdletBinding()]param($InputPath,$OutputDirectory) throw "must not run"' }
+            'string-context' { Set-Content "$root/scripts/Invoke-Solution.ps1" 'param($InputPath,$OutputDirectory,[string]$InvocationContext)' }
             configuration { Remove-Item "$root/security-bundle.json" }
         }
         & git -C $root add --all
         & git -C $root -c user.name='Package Test' -c user.email='test@example.invalid' commit --quiet -m 'Incompatible contract fixture'
-        { & $builder -SolutionRoot $root -OutputPath "$TestDrive/rejected-$Fault.zip" } | Should -Throw
+        { & $builder -SolutionRoot $root -OutputPath "$TestDrive/rejected-$Fault.zip" } | Should -Throw $Expected
         Test-Path "$TestDrive/rejected-$Fault.zip" | Should -BeFalse
     }
 }

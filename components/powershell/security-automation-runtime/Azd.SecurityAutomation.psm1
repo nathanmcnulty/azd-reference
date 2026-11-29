@@ -220,13 +220,28 @@ function Resolve-SecurityEvidencePath {
 function Assert-SecurityRunnerContract {
     param([Parameter(Mandatory)][object]$Configuration,[Parameter(Mandatory)][string]$BundleRoot)
     if ($Configuration.schemaVersion -cne '2.0') { throw 'Hosted bundle requires invocation contract 2.0.' }
+    $contextType = [Collections.Immutable.ImmutableDictionary[string,string]]
     foreach ($solution in $Configuration.solutions) {
         if ($solution.PSObject.Properties.Name -notcontains 'runnerContractVersion' -or $solution.runnerContractVersion -cne '2.0') { throw 'Runner requires invocation contract 2.0.' }
         $runner=Resolve-SecurityBundlePath -Root $BundleRoot -RelativePath $solution.runner
         $tokens=$null; $parseErrors=$null
         $ast=[Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$parseErrors)
-        if ($parseErrors.Count -gt 0 -or $null -eq $ast.ParamBlock -or
-            @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ieq 'InvocationContext' }).Count -ne 1) { throw 'Runner must explicitly accept InvocationContext.' }
+        $contextParameters = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ieq 'InvocationContext' })
+        if ($parseErrors.Count -gt 0 -or $contextParameters.Count -ne 1) { throw 'Runner must explicitly accept InvocationContext.' }
+        $typeConstraints = @($contextParameters[0].Attributes | Where-Object { $_ -is [Management.Automation.Language.TypeConstraintAst] })
+        if ($typeConstraints.Count -gt 1) { throw 'Runner InvocationContext must accept the immutable context without conversion.' }
+        if ($typeConstraints.Count -eq 1) {
+            $declaredType = $typeConstraints[0].TypeName.GetReflectionType()
+            if ($null -eq $declaredType -or -not $declaredType.IsAssignableFrom($contextType)) {
+                throw 'Runner InvocationContext must accept the immutable context without conversion.'
+            }
+        }
+        foreach ($attribute in $contextParameters[0].Attributes) {
+            if ($attribute -is [Management.Automation.Language.AttributeAst] -and
+                $attribute.TypeName.GetReflectionAttributeType() -notin @([Management.Automation.ParameterAttribute], [Management.Automation.AliasAttribute])) {
+                throw 'Runner InvocationContext supports only Parameter and Alias attributes in addition to its type constraint.'
+            }
+        }
     }
 }
 
@@ -246,7 +261,10 @@ function Invoke-SecurityBundle {
     $config = Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json
     if ($config.schemaVersion -cnotin @('1.0','2.0') -or @($config.solutions).Count -eq 0) { throw 'Invalid security bundle configuration.' }
     $withContext = $config.schemaVersion -ceq '2.0'
-    if ($InvocationContext['mode'] -ceq 'Hosted' -or $withContext) {
+    if (-not $withContext -and $PSCmdlet.ParameterSetName -ne 'Offline') {
+        throw 'Bundle dispatch with InvocationContext requires invocation contract 2.0. Use -Offline for legacy schema 1.0.'
+    }
+    if ($withContext) {
         # Preflight ALL capabilities before any engine executes. Never retry without context.
         Assert-SecurityRunnerContract -Configuration $config -BundleRoot $BundleRoot
     }

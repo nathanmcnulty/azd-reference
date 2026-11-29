@@ -149,6 +149,20 @@ Describe 'Hosted provenance and completion' {
             Should -Invoke Invoke-SecurityBlobTransfer -Times 0 -Exactly
         }
     }
+    It 'rejects a second runner with an incompatible context declaration before downloading evidence' {
+        Set-Content "$root/second.ps1" 'param($InputPath,$OutputDirectory,[hashtable]$InvocationContext)'
+        $config=Get-Content "$root/config.json" -Raw | ConvertFrom-Json
+        $config.solutions+=@{id='azd-second';runner='second.ps1';runnerContractVersion='2.0';input='second.json'}
+        $config | ConvertTo-Json -Depth 5 | Set-Content "$root/config.json"
+        Write-TestBundleManifest $root
+        InModuleScope Azd.SecurityAutomation -Parameters @{Root=$root} {
+            param($Root)
+            Mock Invoke-SecurityBlobTransfer { throw 'Unexpected transport' }
+            { Invoke-HostedSecurityBundle -BundleRoot $Root -ConfigurationPath "$Root/config.json" -Account teststorage } |
+                Should -Throw '*immutable context without conversion*'
+            Should -Invoke Invoke-SecurityBlobTransfer -Times 0 -Exactly
+        }
+    }
     It 'rejects missing or duplicate source identity: <Kind>' -ForEach @(@{Kind='missing'},@{Kind='duplicate'}) {
         $manifest=Get-Content "$root/bundle-manifest.json" -Raw|ConvertFrom-Json
         $manifest.sourceCommits=if($Kind -eq 'missing'){@()}else{@($manifest.sourceCommits[0],$manifest.sourceCommits[0])}
