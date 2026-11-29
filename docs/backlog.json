@@ -737,6 +737,55 @@
       ],
       "blocker": null,
       "claim": null
+    },
+    {
+      "id": "REF-018",
+      "title": "Qualify stateless Foundry and solution-owned security worker seams",
+      "kind": "feature",
+      "priority": "P1",
+      "status": "blocked",
+      "wave": 2,
+      "problem": "Exchange needs real deployable worker adapters and optional tool-free advisory inference without a second registry or broad runtime permission bundle.",
+      "scope": [
+        "components/powershell/foundry-stateless-agent",
+        "docs/foundry-stateless-agent.md",
+        "tests/FoundryStateless.Tests.ps1",
+        "tests/FoundryCompiled.Tests.ps1",
+        "tests/ComponentSync.Tests.ps1",
+        "components/bicep/security-automation-host",
+        "docs/exchange-component-composition.md",
+        "portfolio/consumers.json",
+        "portfolio/permission-solutions.json"
+      ],
+      "acceptance": [
+        "Version additive worker parameters without changing existing consumer defaults or role scopes.",
+        "Vendor the optional prompt-agent component by immutable revision and hashes; test readback, stateless exact-version invocation, output validation and drift.",
+        "Keep staged Exchange registration pending until consumer adoption is reviewed; disclose separately required hosted/API/RBAC acceptance."
+      ],
+      "validation": [
+        "Run the synthetic Foundry and component synchronization tests with Pester 6.2.0.",
+        "Compile Foundry Bicep with the pinned compiler and validate the compiled contract.",
+        "Validate the backlog and generated Markdown."
+      ],
+      "dependencies": [
+        "REF-011",
+        "REF-013"
+      ],
+      "authorization": "publication",
+      "components": [
+        "foundry-stateless-agent",
+        "security-automation-host"
+      ],
+      "sources": [
+        "docs/foundry-stateless-agent.md",
+        "https://github.com/nathanmcnulty/azd-reference/pull/93",
+        "https://github.com/nathanmcnulty/azd-reference/issues/100",
+        "https://github.com/nathanmcnulty/azd-reference/issues/126"
+      ],
+      "evidence": [
+        "PR #93 recorded offline source, compiled Bicep and synchronization checks at 73bc0e45bf4341fbd72e02f4aab00f1541083a0e. The current-main slice carries the Foundry pilot only."
+      ],
+      "blocker": "Live Foundry Responses and runtime authorization remain unqualified. Worker-host composition and consumer registration require separate review and acceptance."
     }
   ]
 }
