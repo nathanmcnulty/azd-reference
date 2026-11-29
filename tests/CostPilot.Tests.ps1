@@ -19,6 +19,12 @@ BeforeAll {
         }
         & $script:cli -ProfilePath $Profiles -PricePath $PricePath -RequestPath $requestPath -MeasurementPath $MeasurementPath
     }
+
+    function Assert-CostView {
+        param([string]$Json, [string]$Scenario)
+        $Json | & node (Join-Path $script:fixture 'gui/check-view.cjs') $Scenario
+        $LASTEXITCODE | Should -Be 0
+    }
 }
 
 Describe 'Offline cost pilot' {
@@ -39,8 +45,7 @@ Describe 'Offline cost pilot' {
         $duration.quantity.base | Should -Be (4 * 120 * 2)
         $reversed = $script:sourcePaths[2..0]
         Invoke-CostFixture -Profiles $reversed | Should -BeExactly $json
-        $json | & node (Join-Path $script:fixture 'gui/check-view.cjs')
-        $LASTEXITCODE | Should -Be 0
+        Assert-CostView $json baseline
     }
 
     It 'varies the users and devices independently and grows retained usage up to the selected window' {
@@ -55,11 +60,13 @@ Describe 'Offline cost pilot' {
     }
 
     It 'reports stale and missing prices explicitly and refuses regional substitutions' {
-        $stale = Invoke-CostFixture -Override @{asOf = '2026-05-01'; includeOneTime = $false} | ConvertFrom-Json
+        $staleJson = Invoke-CostFixture -Override @{asOf = '2026-05-01'; includeOneTime = $false}
+        $stale = $staleJson | ConvertFrom-Json
         $stale.complete | Should -BeFalse
         ($stale.profiles[0].lines | Where-Object id -EQ 'duration').status | Should -BeExactly 'stale'
         ($stale.profiles[0].lines | Where-Object id -EQ 'deploy-storage').status | Should -BeExactly 'excluded'
         ($stale.profiles[2].lines | Where-Object id -EQ 'analytics').status | Should -BeExactly 'stale'
+        Assert-CostView $staleJson stale
         $otherRegion = Invoke-CostFixture -Override @{region = 'westus2'} | ConvertFrom-Json
         ($otherRegion.profiles[0].lines | Where-Object id -EQ 'duration').incremental | Should -BeNullOrEmpty
         $otherRegion.complete | Should -BeFalse
@@ -67,9 +74,11 @@ Describe 'Offline cost pilot' {
         ($prices.observations | Where-Object service -EQ 'sentinel').sku = 'different-sku'
         $testPricePath = Join-Path $TestDrive 'mismatched-price.json'
         $prices | ConvertTo-Json -Depth 12 | Set-Content $testPricePath
-        $differentSku = Invoke-CostFixture -PricePath $testPricePath | ConvertFrom-Json
+        $differentSkuJson = Invoke-CostFixture -PricePath $testPricePath
+        $differentSku = $differentSkuJson | ConvertFrom-Json
         ($differentSku.profiles[2].lines | Where-Object id -EQ 'analytics').status | Should -BeExactly 'missing'
         $differentSku.portfolio.knownTotal.base | Should -BeExactly '2521.65'
+        Assert-CostView $differentSkuJson missing
     }
 
     It 'uses only reviewed options and labels a genuinely zero-priced local configuration' {
@@ -80,6 +89,24 @@ Describe 'Offline cost pilot' {
         $result.portfolio.knownTotal.base | Should -BeExactly '0.00'
         { Invoke-CostFixture -Override @{selections = @(@{profile = 'sysmon'; configuration = 'data-lake'})} } |
             Should -Throw '*Unknown or ambiguous configuration*'
+    }
+
+    It 'preserves scheduled work and standing meters with collection and portal disabled' {
+        $json = Invoke-CostFixture -Override @{selections = @(
+            @{profile = 'auth-notifications'; configuration = 'collection-off'}
+            @{profile = 'maester-functionapp'; configuration = 'fc1-no-portal'}
+        )}
+        $result = $json | ConvertFrom-Json
+        $result.complete | Should -BeTrue
+        $auth = $result.profiles[0]
+        $auth.options.collection | Should -BeFalse
+        $auth.runs | Should -Be 8928
+        $auth.lines.id | Should -Be @('app-logs', 'deploy-storage', 'duration', 'executions', 'state')
+        $maester = $result.profiles[1]
+        $maester.options.portal | Should -BeFalse
+        $maester.runs | Should -Be 4
+        $maester.lines.id | Should -Be @('app-logs', 'duration', 'executions', 'reports')
+        Assert-CostView $json options-off
     }
 
     It 'allocates a shared grant once across profiles and an explicitly scoped shared resource once' {
@@ -115,9 +142,11 @@ Describe 'Offline cost pilot' {
             configuration = 'existing-sentinel'; periodStart = '2026-01-01'; observedOn = '2026-02-01'
             unit = 'gb'; quantity = 12; coverage = 'partial'; source = 'Synthetic observation'
         })} | ConvertTo-Json -Depth 8 | Set-Content $measurementPath
-        $measured = Invoke-CostFixture -MeasurementPath $measurementPath | ConvertFrom-Json
+        $measuredJson = Invoke-CostFixture -MeasurementPath $measurementPath
+        $measured = $measuredJson | ConvertFrom-Json
         $measured.portfolio.knownTotal.base | Should -BeExactly '3916.65'
         ($measured.profiles[2].lines | Where-Object id -EQ 'ingestion').measurement.coverage | Should -BeExactly 'partial'
         ($measured.profiles[2].lines | Where-Object id -EQ 'analytics').measurement | Should -BeNullOrEmpty
+        Assert-CostView $measuredJson measured
     }
 }
