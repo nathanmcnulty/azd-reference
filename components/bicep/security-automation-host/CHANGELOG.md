@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- Expose exact evidence storage, Automation, Function, and Logic App resource IDs for readback. Outputs for resources outside the selected mode are empty.
+
 ## 0.1.0
 
 - Optional PowerShell 7.4 Flex, Automation and Logic App orchestration hosts.

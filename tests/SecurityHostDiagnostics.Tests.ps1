@@ -21,6 +21,14 @@ Describe 'Function diagnostics deployment contract' {
 }
 
 Describe 'Compiled security host boundaries' {
+    It 'exports resource IDs only in the modes that create them' {
+        $outputs = $template.outputs
+        $outputs.storageAccountId.value | Should -Match "^\[if\(variables\('hosted'\), resourceId\('Microsoft.Storage/storageAccounts', .*\), ''\)\]$"
+        $outputs.automationAccountId.value | Should -Match "^\[if\(variables\('useAutomation'\), resourceId\('Microsoft.Automation/automationAccounts', .*\), ''\)\]$"
+        $outputs.functionAppId.value | Should -Match "^\[if\(variables\('useFunction'\), resourceId\('Microsoft.Web/sites', .*\), ''\)\]$"
+        $outputs.workflowId.value | Should -Match "^\[if\(equals\(parameters\('computeMode'\), 'logic-app'\), resourceId\('Microsoft.Logic/workflows', .*\), ''\)\]$"
+    }
+
     It 'selects the supported PowerShell 7.6 host and binds runbooks to its explicit runtime environment' {
         $function = @($template.resources | Where-Object type -eq 'Microsoft.Web/sites')
         $runtime = @($template.resources | Where-Object type -eq 'Microsoft.Automation/automationAccounts/runtimeEnvironments')
