@@ -92,6 +92,7 @@ Describe 'All-runner invocation contract preflight' {
         Test-Path (Join-Path $root 'azd-first/ran') | Should -BeFalse
     }
     It 'rejects mixed compatible and <Kind> runners before any runner executes' -ForEach @(
+        @{Kind='no parameter block';Code='# No runner declaration';Version='2.0'}
         @{Kind='old simple';Code='param($InputPath,$OutputDirectory) throw "must not run"';Version='2.0'}
         @{Kind='old advanced';Code='[CmdletBinding()]param($InputPath,$OutputDirectory) throw "must not run"';Version='2.0'}
         @{Kind='string context';Code='param($InputPath,$OutputDirectory,[string]$InvocationContext)';Version='2.0'}

@@ -226,8 +226,12 @@ function Assert-SecurityRunnerContract {
         $runner=Resolve-SecurityBundlePath -Root $BundleRoot -RelativePath $solution.runner
         $tokens=$null; $parseErrors=$null
         $ast=[Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$parseErrors)
-        $contextParameters = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ieq 'InvocationContext' })
-        if ($parseErrors.Count -gt 0 -or $contextParameters.Count -ne 1) { throw 'Runner must explicitly accept InvocationContext.' }
+        $contextParameters = @(
+            if ($parseErrors.Count -eq 0 -and $null -ne $ast.ParamBlock) {
+                $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ieq 'InvocationContext' }
+            }
+        )
+        if ($contextParameters.Count -ne 1) { throw 'Runner must explicitly accept InvocationContext.' }
         $typeConstraints = @($contextParameters[0].Attributes | Where-Object { $_ -is [Management.Automation.Language.TypeConstraintAst] })
         if ($typeConstraints.Count -gt 1) { throw 'Runner InvocationContext must accept the immutable context without conversion.' }
         if ($typeConstraints.Count -eq 1) {
