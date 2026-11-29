@@ -140,6 +140,9 @@ deployment metadata, see
 For immutable signed component tags and release attestations, see
 [`docs/component-releases.md`](docs/component-releases.md).
 
+See the source-only [stateless Foundry prompt-agent pilot](docs/foundry-stateless-agent.md)
+for optional advisory inference and its qualification gates.
+
 ## Portfolio status and updates
 
 The [offline cost estimator pilot](docs/cost-estimator-pilot.md) evaluates three
