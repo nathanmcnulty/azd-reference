@@ -176,7 +176,7 @@ function Read-InventoryArray {
     param([Parameter(Mandatory)][string] $Path)
 
     if ((Get-Item -LiteralPath $Path).Length -gt $maxInputBytes) { throw 'Inventory input exceeds the size limit.' }
-    $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -NoEnumerate
+    $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -NoEnumerate -DateKind String
     if ($data -isnot [array]) { throw 'Inventory input must be a JSON array.' }
     return ,$data
 }
@@ -257,6 +257,74 @@ function Get-TagDrift {
     }
 }
 
+function Get-ProvenanceTagDrift {
+    param(
+        [Parameter(Mandatory)] $Environment,
+        [Parameter(Mandatory)] $Group,
+        [Parameter(Mandatory)][AllowEmptyCollection()][array] $Resources
+    )
+
+    $provenance = Get-PropertyValue -InputObject $Environment -Names @('provenance')
+    $status = [string] $provenance.status
+    if ($status -ne 'verified') {
+        return [pscustomobject] [ordered]@{
+            provenanceStatus = $status
+            evaluation = 'notEvaluated'
+            reason = [string] $provenance.reason
+            group = $null
+            resourceDriftCount = $null
+            unclassifiedResourceCount = $null
+            hasDrift = $false
+        }
+    }
+
+    $expected = [ordered]@{
+        'azd-source-revision' = ([string] $Environment.sourceRevision).ToLowerInvariant()
+        'azd-deployment-id' = ([string] $provenance.deploymentId).ToLowerInvariant()
+        'azd-last-successful-deployment' = [string] $provenance.lastSuccessfulDeploymentAt
+    }
+    if ([string] $provenance.componentLockStatus -eq 'verified') {
+        $expected['azd-component-lock-sha256'] = ([string] $provenance.componentLockSha256).ToLowerInvariant()
+    }
+
+    $groupTags = Get-TagMap -InputObject $Group
+    $groupDrift = [ordered]@{}
+    $hasGroupDrift = $false
+    foreach ($key in $expected.Keys) {
+        $comparison = Compare-Tag -Tags $groupTags -Key ([string] $key) -Expected ([string] $expected[$key])
+        $groupDrift[$key] = $comparison
+        if ($comparison.state -ne 'match') { $hasGroupDrift = $true }
+    }
+
+    $resourceDriftCount = 0
+    $unclassifiedResourceCount = 0
+    foreach ($resource in $Resources) {
+        $tagProperty = Get-PropertyValue -InputObject $resource -Names @('tags')
+        if ($null -eq $tagProperty) {
+            $unclassifiedResourceCount++
+            continue
+        }
+        $tags = Get-TagMap -InputObject $resource
+        foreach ($key in $expected.Keys) {
+            $comparison = Compare-Tag -Tags $tags -Key ([string] $key) -Expected ([string] $expected[$key])
+            if ($comparison.state -ne 'match') {
+                $resourceDriftCount++
+                break
+            }
+        }
+    }
+
+    return [pscustomobject] [ordered]@{
+        provenanceStatus = $status
+        evaluation = if ($unclassifiedResourceCount -gt 0) { 'partial' } else { 'complete' }
+        reason = [string] $provenance.reason
+        group = [pscustomobject] $groupDrift
+        resourceDriftCount = $resourceDriftCount
+        unclassifiedResourceCount = $unclassifiedResourceCount
+        hasDrift = ($hasGroupDrift -or $resourceDriftCount -gt 0)
+    }
+}
+
 if (-not (Test-Path -LiteralPath $schemaPath -PathType Leaf)) {
     throw 'The lab environment schema is unavailable.'
 }
@@ -305,7 +373,7 @@ if (-not $registryValid) {
     throw 'The lab environment registry does not satisfy its schema.'
 }
 try {
-    $registry = $registryRaw | ConvertFrom-Json -ErrorAction Stop
+    $registry = $registryRaw | ConvertFrom-Json -DateKind String -ErrorAction Stop
 }
 catch {
     throw 'The lab environment registry JSON could not be parsed.'
@@ -470,23 +538,31 @@ foreach ($solution in @($registry.solutions)) {
         $presence = if (-not $subscriptionKnown) { 'unmapped' } elseif ([string]::IsNullOrWhiteSpace($expectedResourceGroup)) { if ($deployableKind -eq 'tenant') { 'tenant-only' } else { 'unmapped' } } elseif ($coverageStatus -ne 'complete') { 'unknown' } elseif ($null -ne $group) { 'present' } else { 'missing' }
         $resourceCount = if ($coverageStatus -eq 'complete' -and -not [string]::IsNullOrWhiteSpace($expectedResourceGroup)) { $resources.Count } else { $null }
         $tagDrift = if ($null -ne $group -and $resourceResult.status -eq 'complete') { Get-TagDrift -ExpectedTags $expectedTags -Group $group -Resources $resourceResult.data -ResourceGroup $expectedResourceGroup } else { $null }
+        $provenance = Get-PropertyValue -InputObject $environment -Names @('provenance')
+        if ($null -ne $provenance -and $coverageStatus -eq 'complete' -and $presence -eq 'present') {
+            $provenanceTagDrift = Get-ProvenanceTagDrift -Environment $environment -Group $group -Resources $resources
+            $tagDrift | Add-Member -NotePropertyName provenance -NotePropertyValue $provenanceTagDrift
+            $tagDrift.hasDrift = [bool] ($tagDrift.hasDrift -or $provenanceTagDrift.hasDrift)
+        }
         $rowTracked = if ($null -ne $resourceCount) { $resourceCount } else { $null }
         $rowUntracked = if ($null -ne $rowTracked) { 0 } else { $null }
         if ($null -ne $rowTracked) { $trackedResourceCount += $rowTracked }
-        $environmentReports.Add([pscustomobject] [ordered]@{
-                name = [string] $environment.name
-                subscriptionId = $subscriptionId
-                resourceGroup = if ($expectedResourceGroup) { $expectedResourceGroup } else { $null }
-                sourceRevision = $environment.sourceRevision
-                validationStatus = [string] $environment.validationStatus
-                tenantObjectsTracked = [bool] $environment.tenantObjectsTracked
-                coverageStatus = $coverageStatus
-                presence = $presence
-                resourceCount = $resourceCount
-                trackedResourceCount = $rowTracked
-                untrackedResourceCount = $rowUntracked
-                tagDrift = $tagDrift
-            })
+        $environmentReport = [ordered]@{
+            name = [string] $environment.name
+            subscriptionId = $subscriptionId
+            resourceGroup = if ($expectedResourceGroup) { $expectedResourceGroup } else { $null }
+            sourceRevision = $environment.sourceRevision
+            validationStatus = [string] $environment.validationStatus
+            tenantObjectsTracked = [bool] $environment.tenantObjectsTracked
+            coverageStatus = $coverageStatus
+            presence = $presence
+            resourceCount = $resourceCount
+            trackedResourceCount = $rowTracked
+            untrackedResourceCount = $rowUntracked
+            tagDrift = $tagDrift
+        }
+        if ($null -ne $provenance) { $environmentReport.provenance = $provenance }
+        $environmentReports.Add([pscustomobject] $environmentReport)
     }
     $solutionReports.Add([pscustomobject] [ordered]@{
             id = [string] $solution.id
