@@ -52,6 +52,144 @@ Describe 'Deployment receipt writer' {
         { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath 'reports/mismatched.json' -SchemaPath $script:schemaPath } | Should -Throw '*does not satisfy*'
     }
 
+    It 'emits schema 1.2 only for source-bound payload readback after a completed deployment' {
+        $generatedAt = [datetimeoffset]::Parse('2026-11-15T00:00:00Z')
+        $lastSuccessfulAt = [datetimeoffset]::Parse('2026-11-14T23:58:00Z')
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -GeneratedAt $generatedAt -Applied 1 `
+            -Artifacts 'reports/payload-readback.json' -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt $lastSuccessfulAt -PayloadReadbackVerified -ComponentLockStatus verified -ComponentLockSha256 ('b' * 64) `
+            -PayloadReadbackArtifact 'reports/payload-readback.json' -PayloadReadbackSha256 ('c' * 64)
+
+        $receipt.schemaVersion | Should -Be '1.2'
+        $receipt.details.azdDeploymentProvenance.payloadReadbackStatus | Should -Be 'verified'
+        $receipt.details.azdDeploymentProvenance.sourceRevision | Should -Be '0123456789abcdef0123456789abcdef01234567'
+        $receipt.details.azdDeploymentProvenance.deploymentId | Should -Be '22222222-2222-2222-2222-222222222222'
+        $receipt.details.azdDeploymentProvenance.lastSuccessfulDeploymentAt | Should -Be '2026-11-14T23:58:00.0000000Z'
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath 'reports/provenance.json' -SchemaPath $script:schemaPath | Should -Be 'reports/provenance.json'
+
+        $receipt.details.azdDeploymentProvenance.sourceRevision = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+        { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath 'reports/mismatched-provenance.json' -SchemaPath $script:schemaPath } | Should -Throw '*does not match the evidence binding*'
+    }
+
+    It 'preserves unknown component-lock state and rejects unsupported provenance claims' {
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 `
+            -Artifacts 'reports/payload-readback.json' -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt ([datetimeoffset]::Parse('2026-11-14T23:58:00Z')) -PayloadReadbackVerified -ComponentLockStatus unknown `
+            -PayloadReadbackArtifact 'reports/payload-readback.json' -PayloadReadbackSha256 ('c' * 64)
+        $receipt.schemaVersion | Should -Be '1.2'
+        $receipt.details.azdDeploymentProvenance.componentLockStatus | Should -Be 'unknown'
+        $receipt.details.azdDeploymentProvenance.componentLockSha256 | Should -BeNullOrEmpty
+
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode plan -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+                -LastSuccessfulDeploymentAt ([datetimeoffset]::Parse('2026-11-14T23:58:00Z')) -PayloadReadbackVerified -ComponentLockStatus verified -ComponentLockSha256 ('b' * 64) } | Should -Throw '*enforce mode*'
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Failed 1 -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+                -LastSuccessfulDeploymentAt ([datetimeoffset]::Parse('2026-11-14T23:58:00Z')) -PayloadReadbackVerified -ComponentLockStatus verified -ComponentLockSha256 ('b' * 64) } | Should -Throw '*reports failures*'
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 -Artifacts 'reports/payload-readback.json' `
+                -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding -LastSuccessfulDeploymentAt ([datetimeoffset]::Parse('2026-11-14T23:58:00Z')) `
+                -PayloadReadbackVerified -ComponentLockStatus notApplicable -ComponentLockSha256 ('b' * 64) `
+                -PayloadReadbackArtifact 'reports/payload-readback.json' -PayloadReadbackSha256 ('c' * 64) } | Should -Throw '*only when ComponentLockStatus is verified*'
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+                -LastSuccessfulDeploymentAt ([datetimeoffset]::Parse('2026-11-14T23:58:00Z')) -PayloadReadbackVerified -ComponentLockStatus unknown } | Should -Throw '*PayloadReadbackArtifact and PayloadReadbackSha256 are required*'
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+                -PayloadReadbackVerified -ComponentLockStatus unknown -PayloadReadbackArtifact 'reports/payload-readback.json' -PayloadReadbackSha256 ('c' * 64) } | Should -Throw '*LastSuccessfulDeploymentAt is required*'
+    }
+
+    It 'rejects a provenance argument supplied without explicit payload verification' {
+        { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -PayloadReadbackArtifact 'reports/payload-readback.json' } |
+            Should -Throw '*require PayloadReadbackVerified*'
+    }
+
+    It 'preserves payload-readback evidence on a <CaseName> output collision' -ForEach @(
+        @{ CaseName = 'same-path'; TargetPath = 'reports/payload-readback.json'; SkipOnPlatform = $false }
+        @{ CaseName = 'Windows case alias'; TargetPath = 'reports/PAYLOAD-READBACK.JSON'; SkipOnPlatform = -not $IsWindows }
+    ) {
+        if ($SkipOnPlatform) {
+            Set-ItResult -Skipped -Because 'This case requires Windows path equality.'
+            return
+        }
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $root 'reports') -Force | Out-Null
+        $artifact = 'reports/payload-readback.json'
+        $artifactPath = Join-Path $root $artifact
+        $evidenceBytes = [System.Text.Encoding]::UTF8.GetBytes('{"evidence":"synthetic"}')
+        [System.IO.File]::WriteAllBytes($artifactPath, $evidenceBytes)
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 `
+            -Artifacts $artifact -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt ([datetimeoffset]::UtcNow.AddMinutes(-1)) -PayloadReadbackVerified -ComponentLockStatus unknown `
+            -PayloadReadbackArtifact $artifact -PayloadReadbackSha256 (Get-FileHash -LiteralPath $artifactPath).Hash
+
+        { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath $TargetPath -SchemaPath $script:schemaPath } |
+            Should -Throw '*cannot overwrite the payload-readback artifact*'
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($artifactPath)) |
+            Should -BeExactly ([Convert]::ToBase64String($evidenceBytes))
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'reports') -Force).Count | Should -Be 1
+    }
+
+    It 'rejects a linked payload-readback path before replacing its evidence' {
+        $root = Join-Path $TestDrive 'readback-link-root'
+        $reports = Join-Path $root 'reports'
+        New-Item -ItemType Directory -Path $reports -Force | Out-Null
+        $evidencePath = Join-Path $reports 'payload-readback.json'
+        Set-Content -LiteralPath $evidencePath -Value 'synthetic evidence' -NoNewline
+        $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        New-Item -ItemType $linkType -Path (Join-Path $root 'alias') -Target $reports | Out-Null
+        $artifact = 'alias/payload-readback.json'
+        $originalHash = (Get-FileHash -LiteralPath $evidencePath).Hash
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 `
+            -Artifacts $artifact -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt ([datetimeoffset]::UtcNow.AddMinutes(-1)) -PayloadReadbackVerified -ComponentLockStatus unknown `
+            -PayloadReadbackArtifact $artifact -PayloadReadbackSha256 $originalHash
+
+        { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath 'reports/payload-readback.json' -SchemaPath $script:schemaPath } |
+            Should -Throw '*Payload-readback artifact cannot traverse*'
+        (Get-FileHash -LiteralPath $evidencePath).Hash | Should -BeExactly $originalHash
+    }
+
+    It 'keeps an existing destination and its payload-readback evidence byte-for-byte' {
+        $root = Join-Path $TestDrive 'existing-provenance-output'
+        New-Item -ItemType Directory -Path (Join-Path $root 'reports') -Force | Out-Null
+        $artifact = 'reports/payload-readback.json'
+        $artifactPath = Join-Path $root $artifact
+        $output = 'reports/provenance.json'
+        $outputPath = Join-Path $root $output
+        [System.IO.File]::WriteAllBytes($artifactPath, [byte[]] @(0x01, 0xAA, 0x00))
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 `
+            -Artifacts $artifact -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt ([datetimeoffset]::UtcNow.AddMinutes(-1)) -PayloadReadbackVerified -ComponentLockStatus unknown `
+            -PayloadReadbackArtifact $artifact -PayloadReadbackSha256 (Get-FileHash -LiteralPath $artifactPath).Hash
+
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $originalReceipt = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($outputPath))
+        $receipt.summary.applied = 2
+        { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath $output -SchemaPath $script:schemaPath } |
+            Should -Throw
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($outputPath)) | Should -BeExactly $originalReceipt
+        [System.IO.File]::ReadAllBytes($artifactPath) | Should -Be @(0x01, 0xAA, 0x00)
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'reports') -Force).Count | Should -Be 2
+    }
+
+    It 'continues replacing existing schema <Version> receipts' -ForEach @(
+        @{ Version = '1.0'; Bound = $false }
+        @{ Version = '1.1'; Bound = $true }
+    ) {
+        $receiptArgs = @{ Template = 'example'; TemplateVersion = '0.4.0'; Mode = 'enforce'; Applied = 1 }
+        if ($Bound) {
+            $receiptArgs.EvidenceClass = 'resourceMutation'
+            $receiptArgs.EvidenceBinding = $script:evidenceBinding
+        }
+        $receipt = New-AzdDeploymentReceipt @receiptArgs
+        $receipt.schemaVersion | Should -BeExactly $Version
+        $output = "reports/legacy-$Version.json"
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $receipt.summary.applied = 2
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $written = Get-Content -LiteralPath (Join-Path $TestDrive $output) -Raw | ConvertFrom-Json
+        $written.summary.applied | Should -Be 2
+    }
+
     It 'rejects partial, mismatched, and unregistered management evidence' {
         { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.2.0 -Mode enforce -EvidenceClass resourceMutation } | Should -Throw '*both required*'
         $wrongKind = $script:evidenceBinding | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable
