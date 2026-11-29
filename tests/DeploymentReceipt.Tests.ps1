@@ -145,6 +145,51 @@ Describe 'Deployment receipt writer' {
         (Get-FileHash -LiteralPath $evidencePath).Hash | Should -BeExactly $originalHash
     }
 
+    It 'keeps an existing destination and its payload-readback evidence byte-for-byte' {
+        $root = Join-Path $TestDrive 'existing-provenance-output'
+        New-Item -ItemType Directory -Path (Join-Path $root 'reports') -Force | Out-Null
+        $artifact = 'reports/payload-readback.json'
+        $artifactPath = Join-Path $root $artifact
+        $output = 'reports/provenance.json'
+        $outputPath = Join-Path $root $output
+        [System.IO.File]::WriteAllBytes($artifactPath, [byte[]] @(0x01, 0xAA, 0x00))
+        $receipt = New-AzdDeploymentReceipt -Template example -TemplateVersion 0.4.0 -Mode enforce -Applied 1 `
+            -Artifacts $artifact -EvidenceClass resourceMutation -EvidenceBinding $script:evidenceBinding `
+            -LastSuccessfulDeploymentAt ([datetimeoffset]::UtcNow.AddMinutes(-1)) -PayloadReadbackVerified -ComponentLockStatus unknown `
+            -PayloadReadbackArtifact $artifact -PayloadReadbackSha256 (Get-FileHash -LiteralPath $artifactPath).Hash
+
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $originalReceipt = [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($outputPath))
+        $receipt.summary.applied = 2
+        { Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $root -OutputPath $output -SchemaPath $script:schemaPath } |
+            Should -Throw
+        [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($outputPath)) | Should -BeExactly $originalReceipt
+        [System.IO.File]::ReadAllBytes($artifactPath) | Should -Be @(0x01, 0xAA, 0x00)
+        @(Get-ChildItem -LiteralPath (Join-Path $root 'reports') -Force).Count | Should -Be 2
+    }
+
+    It 'continues replacing existing schema <Version> receipts' -ForEach @(
+        @{ Version = '1.0'; Bound = $false }
+        @{ Version = '1.1'; Bound = $true }
+    ) {
+        $receiptArgs = @{ Template = 'example'; TemplateVersion = '0.4.0'; Mode = 'enforce'; Applied = 1 }
+        if ($Bound) {
+            $receiptArgs.EvidenceClass = 'resourceMutation'
+            $receiptArgs.EvidenceBinding = $script:evidenceBinding
+        }
+        $receipt = New-AzdDeploymentReceipt @receiptArgs
+        $receipt.schemaVersion | Should -BeExactly $Version
+        $output = "reports/legacy-$Version.json"
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $receipt.summary.applied = 2
+        Write-AzdDeploymentReceipt -Receipt $receipt -RepositoryRoot $TestDrive -OutputPath $output -SchemaPath $script:schemaPath |
+            Should -BeExactly $output
+        $written = Get-Content -LiteralPath (Join-Path $TestDrive $output) -Raw | ConvertFrom-Json
+        $written.summary.applied | Should -Be 2
+    }
+
     It 'rejects partial, mismatched, and unregistered management evidence' {
         { New-AzdDeploymentReceipt -Template example -TemplateVersion 0.2.0 -Mode enforce -EvidenceClass resourceMutation } | Should -Throw '*both required*'
         $wrongKind = $script:evidenceBinding | ConvertTo-Json -Depth 10 | ConvertFrom-Json -AsHashtable

@@ -425,8 +425,9 @@ function Write-AzdDeploymentReceipt {
 
     Assert-AzdReceiptSafePath -RepositoryRoot $root -Segments $segments -Message 'OutputPath cannot traverse a symbolic link or reparse point.'
     Assert-AzdReceiptShape -Receipt $Receipt
+    $hasProvenance = (Get-AzdReceiptProperty -Object $Receipt -Name 'schemaVersion') -eq '1.2'
     $readbackSegments = $null
-    if ((Get-AzdReceiptProperty -Object $Receipt -Name 'schemaVersion') -eq '1.2') {
+    if ($hasProvenance) {
         $details = Get-AzdReceiptProperty -Object $Receipt -Name 'details'
         $provenance = Get-AzdReceiptProperty -Object $details -Name 'azdDeploymentProvenance'
         $readbackArtifact = Get-AzdReceiptProperty -Object $provenance -Name 'payloadReadbackArtifact'
@@ -463,7 +464,8 @@ function Write-AzdDeploymentReceipt {
         if (Test-Path -LiteralPath $target -PathType Container) {
             throw 'OutputPath became an existing directory before the receipt could be committed.'
         }
-        [System.IO.File]::Move($temporaryPath, $target, $true)
+        # The filesystem must reject existing destinations, including aliases, for provenance receipts.
+        [System.IO.File]::Move($temporaryPath, $target, -not $hasProvenance)
     }
     finally {
         if (Test-Path -LiteralPath $temporaryPath) { Remove-Item -LiteralPath $temporaryPath -Force }

@@ -67,6 +67,11 @@ manifests. The receipt carries its relative path and digest. The writer rejects
 an output path that resolves to the artifact path. Both paths must be free of
 symbolic links and reparse points.
 
+For schema 1.2, choose a new output path for each receipt. The writer stages the
+receipt in the output directory and publishes it atomically only if the
+destination is new, including when the filesystem recognizes an alias. Schema
+1.0 and 1.1 receipts retain atomic replacement of an existing output file.
+
 The receipt writer validates those relationships and the JSON schema. It still
 records producer assertions. A consumer must check the referenced bounded
 payload-readback artifact bytes against the recorded SHA-256 and the receipt
