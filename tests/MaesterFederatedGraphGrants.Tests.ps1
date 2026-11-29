@@ -135,9 +135,25 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
     @{Receipt='null runtime principal'; Accept=$false; Metadata=@{}; Malformed=@{runtimePrincipalId=$null}}
     @{Receipt='array service principal'; Accept=$false; Metadata=@{}; Malformed=@{servicePrincipalId=@('22222222-2222-4222-8222-22222222222a')}}
     @{Receipt='noncanonical service principal'; Accept=$false; Metadata=@{}; Malformed=@{servicePrincipalId='22222222-2222-4222-8222-22222222222A'}}
+    @{Receipt='missing'; Accept=$true; Explicit=$true; Metadata=@{}}
+    @{Receipt='explicit and receipt agree'; Accept=$true; Explicit=$true; Metadata=@{runtimePrincipalId='match'; servicePrincipalId='match'}}
+    @{Receipt='explicit and receipt disagree'; Accept=$false; Explicit=$true; Metadata=@{servicePrincipalId='different'}}
+    @{Receipt='missing draft flag'; Accept=$false; Metadata=@{}}
+    @{Receipt='missing ready flag'; Accept=$false; Metadata=@{}}
+    @{Receipt='missing after-state client'; Accept=$false; Metadata=@{}}
+    @{Receipt='missing after-state client'; Accept=$true; Explicit=$true; Metadata=@{servicePrincipalId='match'}}
+    @{Receipt='missing after-state client'; Accept=$false; Explicit=$true; Metadata=@{servicePrincipalId='different'}}
+    @{Receipt='conflict linked by object ID'; Accept=$false; Explicit=$true; Metadata=@{}}
+    @{Receipt='conflict linked by expected client ID'; Accept=$false; Explicit=$true; Metadata=@{}}
+    @{Receipt='conflict linked by after-state client ID'; Accept=$false; Explicit=$true; Metadata=@{}}
+    @{Receipt='unrelated'; Accept=$true; Explicit=$true; Metadata=@{servicePrincipalId='different'}}
+    @{Receipt='deleted'; Accept=$true; Explicit=$true; Metadata=@{servicePrincipalId='different'}}
+    @{Receipt='duplicate proofs'; Accept=$false; Metadata=@{}}
+    @{Receipt='duplicate proofs'; Accept=$true; Explicit=$true; Metadata=@{}}
+    @{Receipt='second related receipt conflicts'; Accept=$false; Metadata=@{}}
   ) {
-    InModuleScope Maester-SetupHelpers -Parameters @{Receipt=$Receipt; Accept=$Accept; Metadata=$Metadata; Malformed=$Malformed} {
-      param($Receipt, $Accept, $Metadata, $Malformed)
+    InModuleScope Maester-SetupHelpers -Parameters @{Receipt=$Receipt; Accept=$Accept; Explicit=$Explicit; Metadata=$Metadata; Malformed=$Malformed} {
+      param($Receipt, $Accept, $Explicit, $Metadata, $Malformed)
       $state = $global:MaesterFederatedGrantState
       $parameters = $state.Params
       $organization = '77777777-7777-4777-8777-777777777777'
@@ -147,6 +163,7 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
       $binding = @{environmentName='test';solutionName='azure-devops';tenantId=$state.Tenant
         setupClientId=$state.SetupClientId;subscriptionId=$subscription;resourceGroupId="/subscriptions/$subscription/resourceGroups/rg-test"
         organizationId=$organization;projectId=$project}
+      if ($Explicit) { $binding.runtimePrincipalId = $state.Principal }
       $session = Open-MaesterOwnershipJournal -ProjectRoot (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName -Binding $binding
       try {
         if ($Receipt -ne 'missing') {
@@ -157,9 +174,31 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
           }
           $after = @{appId=$state.ApplicationId;scope=$binding.resourceGroupId;isReady=$true;isDraft=$false
             issuer=$parameters.ExpectedFederatedCredentialIssuer;subject=$parameters.ExpectedFederatedCredentialSubject}
-          if ($Receipt -eq 'different trust') { $after.subject = 'different-trust' }
+          switch ($Receipt) {
+            'different trust' { $after.subject = 'different-trust' }
+            'missing draft flag' { $after.Remove('isDraft') }
+            'missing ready flag' { $after.Remove('isReady') }
+            'missing after-state client' { $after.Remove('appId') }
+            'conflict linked by object ID' { $expected.appId = $endpoint; $after.appId = $endpoint }
+            'conflict linked by expected client ID' { $expected.applicationObjectId = $endpoint; $after.Remove('appId') }
+            'conflict linked by after-state client ID' { $expected.applicationObjectId = $endpoint; $expected.appId = $endpoint }
+            'unrelated' { $expected.applicationObjectId = $endpoint; $expected.appId = $endpoint; $after.appId = $endpoint }
+          }
           $operation = Start-MaesterOwnedOperation -Session $session -Key 'endpoint-binding' -Kind AdoServiceConnectionBinding -Ownership Mutation -PlanHash ('a'*64) -Expected $expected -Before $after -After $after
           $null = Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{serviceConnectionId=$endpoint}
+          if ($Receipt -eq 'deleted') {
+            $null = Set-MaesterOwnedOperationState -Session $session -OperationId $operation.operationId -State deleting
+            $null = Set-MaesterOwnedOperationState -Session $session -OperationId $operation.operationId -State deleted
+          }
+          if ($Receipt -in @('duplicate proofs', 'second related receipt conflicts')) {
+            $expected.serviceConnectionId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+            if ($Receipt -eq 'second related receipt conflicts') {
+              $after.Remove('isDraft')
+              $expected.servicePrincipalId = $endpoint
+            }
+            $operation = Start-MaesterOwnedOperation -Session $session -Key 'second-endpoint-binding' -Kind AdoServiceConnectionBinding -Ownership Mutation -PlanHash ('a'*64) -Expected $expected -Before $after -After $after
+            $null = Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{serviceConnectionId=$expected.serviceConnectionId}
+          }
         }
         $plan = & $global:MaesterFederatedGrantPath @parameters
         if ($Accept) {

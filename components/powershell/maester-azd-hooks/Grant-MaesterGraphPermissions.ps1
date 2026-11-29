@@ -372,37 +372,49 @@ if ($null -ne $OwnershipSession) {
     throw 'The ownership journal contains unresolved operations. Resolve them before granting more access.'
   }
   $binding = $journal.binding
-  if ($binding.Contains('runtimePrincipalId')) {
-    $boundPrincipalMatches = $binding.runtimePrincipalId -ieq $PrincipalObjectId
-  } else {
-    $boundPrincipalMatches = $false
-    # ADO opens its journal before the runtime identity exists. Its applied
-    # endpoint binding ties the live Graph application and trust to this deployment.
-    if ($TargetType -ceq 'FederatedApplication' -and $binding.solutionName -ceq 'azure-devops' -and
-        $binding.Contains('organizationId') -and $binding.Contains('projectId')) {
-      $endpointBindings = @($journal.records | Where-Object {
-        $_.kind -ceq 'AdoServiceConnectionBinding' -and $_.state -ceq 'applied' -and
-        $_.expected.organizationId -ieq $binding.organizationId -and $_.expected.projectId -ieq $binding.projectId -and
-        $_.expected.serviceConnectionId -ieq $_.exactIds.serviceConnectionId -and
-        $_.expected.applicationObjectId -ieq $ExpectedApplicationObjectId -and
-        $_.expected.appId -ieq $ExpectedApplicationId -and $_.after.appId -ieq $ExpectedApplicationId -and
-        $_.after.issuer -ceq $ExpectedFederatedCredentialIssuer -and $_.after.subject -ceq $ExpectedFederatedCredentialSubject -and
-        $_.after.isReady -eq $true -and $_.after.isDraft -eq $false
-      })
-      $boundPrincipalMatches = $endpointBindings.Count -eq 1
-      if ($boundPrincipalMatches) {
-        $expected = $endpointBindings[0].expected
-        foreach ($field in @('runtimePrincipalId', 'servicePrincipalId')) {
-          # Journal GUIDs use lowercase canonical form, as does the verified target ID.
-          if ($expected.Contains($field) -and
-              ($expected[$field] -isnot [string] -or
-               -not [string]::Equals($expected[$field], $PrincipalObjectId, [StringComparison]::Ordinal))) {
-            $boundPrincipalMatches = $false
-            break
-          }
+  $hasExplicitBinding = $binding.Contains('runtimePrincipalId')
+  $boundPrincipalMatches = $hasExplicitBinding -and $binding.runtimePrincipalId -ieq $PrincipalObjectId
+  if ($TargetType -ceq 'FederatedApplication') {
+    $endpointProofCount = 0
+    foreach ($receipt in $journal.records) {
+      if ($receipt.kind -cne 'AdoServiceConnectionBinding' -or $receipt.state -cne 'applied') { continue }
+
+      $expected = $receipt.expected
+      $after = $receipt.after
+      $objectMatches = $expected['applicationObjectId'] -is [string] -and
+        [string]::Equals($expected['applicationObjectId'], $ExpectedApplicationObjectId, [StringComparison]::OrdinalIgnoreCase)
+      $clientMatches = $expected['appId'] -is [string] -and
+        [string]::Equals($expected['appId'], $ExpectedApplicationId, [StringComparison]::OrdinalIgnoreCase)
+      $afterClientMatches = $after['appId'] -is [string] -and
+        [string]::Equals($after['appId'], $ExpectedApplicationId, [StringComparison]::OrdinalIgnoreCase)
+      if (-not ($objectMatches -or $clientMatches -or $afterClientMatches)) { continue }
+
+      # Related receipts can contradict the verified identity even without proving ownership.
+      if (($expected.Contains('applicationObjectId') -and -not $objectMatches) -or
+          ($expected.Contains('appId') -and -not $clientMatches) -or
+          ($after.Contains('appId') -and -not $afterClientMatches)) {
+        throw 'An applied endpoint receipt contradicts the verified application and cannot establish an exact deployment binding.'
+      }
+      foreach ($field in @('runtimePrincipalId', 'servicePrincipalId')) {
+        # Journal GUIDs and the verified principal ID use lowercase canonical form.
+        if ($expected.Contains($field) -and
+            ($expected[$field] -isnot [string] -or
+             -not [string]::Equals($expected[$field], $PrincipalObjectId, [StringComparison]::Ordinal))) {
+          throw 'An applied endpoint receipt contradicts the verified principal and cannot establish an exact deployment binding.'
         }
       }
+
+      if (-not $hasExplicitBinding -and $binding.solutionName -ceq 'azure-devops' -and
+          $binding.Contains('organizationId') -and $binding.Contains('projectId') -and
+          $expected.organizationId -ceq $binding.organizationId -and $expected.projectId -ceq $binding.projectId -and
+          $expected.serviceConnectionId -ceq $receipt.exactIds.serviceConnectionId -and
+          $objectMatches -and $clientMatches -and $afterClientMatches -and
+          $after['issuer'] -ceq $ExpectedFederatedCredentialIssuer -and $after['subject'] -ceq $ExpectedFederatedCredentialSubject -and
+          $after['isReady'] -is [bool] -and $after['isReady'] -and $after['isDraft'] -is [bool] -and -not $after['isDraft']) {
+        $endpointProofCount++
+      }
     }
+    if (-not $hasExplicitBinding) { $boundPrincipalMatches = $endpointProofCount -eq 1 }
   }
   if (-not $boundPrincipalMatches) {
     throw 'The ownership journal lacks an exact deployment binding for this verified Graph grant principal.'

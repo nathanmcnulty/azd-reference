@@ -112,11 +112,13 @@ A creation race returning 200 or uncertain Pending receipt remains blocked.
 Synchronize the canonical hook files and component lock together from the exact
 reviewed source revision. Managed identity setup uses the existing
 `runtimePrincipalId` binding captured from the verified deployment. Azure DevOps
-setup can use its existing applied endpoint-binding receipt when it matches the
-selected organization and project, application IDs and verified federation tuple.
-Each runtime or service principal ID present in that receipt must match the
-verified Graph principal. If the journal has an explicit runtime principal
-binding, that binding takes precedence and must match. Setup stops
+setup checks every applied endpoint-binding receipt associated with the verified
+application. Each present application or principal ID in those receipts must
+agree with the verified Graph target. A matching explicit runtime principal
+binding suffices once those assertions agree. Without that binding, exactly one
+applied endpoint receipt must match the selected organization, project, endpoint,
+application IDs and verified federation tuple, with explicit ready and non-draft
+state. Setup stops
 when the deployment lacks either applicable binding, including for adopted
 identities that lack binding evidence. Do not edit existing journals to create
 that evidence.
