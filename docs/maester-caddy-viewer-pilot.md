@@ -1,0 +1,96 @@
+# Maester Caddy viewer pilot contract
+
+[Reference #127](https://github.com/nathanmcnulty/azd-reference/issues/127)
+covers a source-only pilot for the private report projection and Caddy viewer.
+Container App Job and Azure Automation are the first intended consumers.
+Function App remains in the scope of the
+[Maester coordination issue](https://github.com/nathanmcnulty/azd-maester/issues/5).
+The [SWA Standard viewer](https://github.com/nathanmcnulty/azd-reference/issues/128)
+has a separate authorization and publication contract.
+
+## Source and proposed managed files
+
+The starting point is the
+[reviewed Container prototype at 7abdfa96d340aa9f31da82e22f6b3d12415cee82](https://github.com/nathanmcnulty/azd-maester-containerappjob/tree/7abdfa96d340aa9f31da82e22f6b3d12415cee82)
+and the
+[merged design at 870cbe89dc00928935e145eb33e9799361221de0](https://github.com/nathanmcnulty/azd-maester/blob/870cbe89dc00928935e145eb33e9799361221de0/docs/report-viewer-design.md).
+The following filenames identify proposed inputs at that prototype revision.
+Canonical paths and per-file hashes belong to the future reviewed source candidate.
+
+| Boundary | Prototype source |
+| --- | --- |
+| Projection protocol and content qualification | `scripts/Maester.ViewerProjection.psm1`, `scripts/Maester.ViewerContent.psm1` |
+| Projection reader and worker | `scripts/Maester.ViewerIdentity.psm1`, `scripts/Maester.ViewerWorker.psm1`, `scripts/Start-MaesterViewer.ps1` |
+| Private viewer and staged auth | `infra/modules/maester-viewer-private.bicep`, `infra/modules/maester-viewer-auth.bicep` |
+| Image build and fixed proxy policy | `viewer/Dockerfile`, `viewer/Caddyfile`, `viewer/debian-inrelease.sha256`, `viewer/debian-snapshot.sources`, `viewer/syft.yaml` |
+
+The runner and setup hooks stay host-owned. The Reference candidate needs a
+versioned manifest and changelog, reviewed file ownership and target paths,
+and a SHA-256 for each managed file. Consumers vendor exact copies and lock the
+component version, full source commit and file hashes so each host remains
+independently deployable without a runtime fetch from Reference. Candidate
+validation covers copied-byte drift, the projection and reader contracts,
+compiled private/auth policy and the affected callers using synthetic fixtures.
+
+## Projection, identity and ingress
+
+- Publish qualified, bounded report bytes into a dedicated private projection
+  container separate from the archive. Immutable report and manifest objects
+  bind tenant, environment, run, byte length and SHA-256. Publish the pointer
+  last with an ETag condition and an ordered generation rule that prevents an
+  older writer from replacing a newer projection.
+- The worker reads the selected immutable objects within fixed resource limits
+  and swaps a verified in-memory snapshot atomically. Invalid startup content
+  stays unavailable. Refresh failure may retain a last-known-good snapshot
+  only within its configured stale limit. Reports supply content only.
+- The viewer uses a dedicated identity with Blob Data Reader at the projection
+  container. Archive access, Graph access, storage keys and resource writes
+  are outside that identity's authority. Caddy and the worker share the
+  Container App trust boundary. Only Caddy receives ingress and forwards
+  fixed GET/HEAD routes to the literal loopback worker endpoint.
+- The fixed HTTPS auth policy binds the expected tenant, client audience and
+  approved group. Auth configuration and verified readback precede ingress.
+  Missing or invalid authorization fails closed. Report contents cannot set
+  auth policy, change the proxy target or select a publication destination.
+- Viewer options default off and are mutually exclusive. Conflicting options
+  and invalid target or audience inputs fail before writes. The existing
+  `-IncludeWebApp` App Service path retains its behavior. Cleanup is bounded
+  to resources with verified ownership.
+
+## Image evidence and approval gates
+
+The [prototype PR](https://github.com/nathanmcnulty/azd-maester-containerappjob/pull/29)
+records 205 passing tests at the pinned head, local Caddy/worker checks and
+unsigned Syft/SPDX build evidence. The image contract requires an immutable
+registry digest for each image, complete reviewed SBOM coverage including
+copied runtime artifacts and application files, and verifiable signatures and
+provenance bound to the same digest and exact reviewed source and build inputs.
+The existing build records can inform that review.
+
+Registry and signing identity selection and publication approval are owner
+decisions. Tenant audience, role assignments and resource ownership are
+separate decisions. Native qualification has its own approval and evidence
+gates for the integrated candidate, including authorized and denied access,
+exact report and asset delivery, hostname and worker-port boundaries, cold
+start and scale, rotation, rollback and owned cleanup. Earlier disposable Blob
+protocol and read-only identity trials establish those narrower boundaries.
+
+## Two-host adoption and promotion
+
+The existing App Service component `maester-report-webapp@0.1.1` is pinned in
+both host locks to
+[Reference 79f0608c672639aae0f0ed96d160b1eb17cfc08f](https://github.com/nathanmcnulty/azd-reference/blob/79f0608c672639aae0f0ed96d160b1eb17cfc08f/components/bicep/maester-report-webapp/maester-report-webapp.bicep).
+The canonical file and both vendored copies share SHA-256
+`4b12708c76489f3f20e031fdafc706a3062276ef4a83fda7f5109f4cbd902972`.
+These copied bytes establish App Service provenance.
+[Container lock](https://github.com/nathanmcnulty/azd-maester-containerappjob/blob/8a21f795074e05ee005dee06a76e9bc4cef6cfe2/azd-components.lock.json) ·
+[Automation lock](https://github.com/nathanmcnulty/azd-maester-azureautomation/blob/dacb7dd48f75c570faa1e8d793683f5bd0d6e31e/azd-components.lock.json)
+
+[Reference #129](https://github.com/nathanmcnulty/azd-reference/issues/129)
+awaits the immutable Caddy pilot and exact adoption heads for
+[Container App Job #42](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/42)
+and [Azure Automation #36](https://github.com/nathanmcnulty/azd-maester-azureautomation/issues/36).
+The promotion review compares the Caddy component, image and config pins,
+managed file hashes and actual caller behavior in each host. It records
+outstanding native gates and returns a promotion recommendation. Release,
+catalog enforcement and further adoption require separate authorization.
