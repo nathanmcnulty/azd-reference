@@ -1,11 +1,13 @@
-BeforeAll {
-    $script:releaseWorkflow = Get-Content (Join-Path $PSScriptRoot '../.github/workflows/release-attestation.yml') -Raw
-}
+$producerCases = @(
+    @{ Producer = 'Reference component'; Workflow = '.github/workflows/release-attestation.yml'; ReleaseTag = 'component/fixture/v1.2.3' }
+    @{ Producer = 'Generic starter'; Workflow = 'skeleton/.github/workflows/release-attestation.yml'; ReleaseTag = 'v1.2.3' }
+)
 
-Describe 'Release attestation output wiring' {
+Describe '<Producer> release attestation output wiring' -ForEach $producerCases {
     It 'passes only the verified commit output to the archive step' {
-        $verification = [regex]::Match($script:releaseWorkflow, '(?s)- name: Verify signed annotated tag.*?(?=\r?\n      - name:)').Value
-        $bundle = [regex]::Match($script:releaseWorkflow, '(?s)- name: Create deterministic source release bundle.*?(?=\r?\n      - name:)').Value
+        $releaseWorkflow = Get-Content (Join-Path $PSScriptRoot "../$Workflow") -Raw
+        $verification = [regex]::Match($releaseWorkflow, '(?s)- name: Verify signed annotated tag.*?(?=\r?\n      - name:)').Value
+        $bundle = [regex]::Match($releaseWorkflow, '(?s)- name: Create deterministic source release bundle.*?(?=\r?\n      - name:)').Value
         $verification | Should -Match '(?m)^        id: verify_tag$'
         $verification | Should -Match 'echo "commit=\$\{tag_commit\}" >> "\$\{GITHUB_OUTPUT\}"'
         $bundle | Should -Match 'VERIFIED_COMMIT: \$\{\{ steps\.verify_tag\.outputs\.commit \}\}'
@@ -16,15 +18,16 @@ Describe 'Release attestation output wiring' {
 
 # The producer runs on ubuntu-latest. Execute its actual Bash blocks there;
 # Windows validation still checks the cross-step output wiring above.
-Describe 'Release attestation producer offline execution' -Skip:(-not $IsLinux) {
+Describe '<Producer> release attestation offline execution' -ForEach $producerCases -Skip:(-not $IsLinux) {
     BeforeAll {
+        $releaseWorkflow = Get-Content (Join-Path $PSScriptRoot "../$Workflow") -Raw
         $steps = @{}
         foreach ($step in @{
             'verify.sh' = 'Verify signed annotated tag'
             'bundle.sh' = 'Create deterministic source release bundle'
         }.GetEnumerator()) {
             $pattern = '(?s)- name: ' + [regex]::Escape($step.Value) + '.*?run: \|\r?\n(?<code>.*?)(?=\r?\n      - name:|\z)'
-            $match = [regex]::Match($script:releaseWorkflow, $pattern)
+            $match = [regex]::Match($releaseWorkflow, $pattern)
             if (-not $match.Success) { throw "Missing workflow step: $($step.Value)" }
             $steps[$step.Key] = $match.Groups['code'].Value -replace '(?m)^          ', ''
         }
@@ -60,7 +63,7 @@ base_commit="$(git rev-parse HEAD)"
 printf 'reviewed release\n' > payload.txt
 git commit --quiet -am release
 release_commit="$(git rev-parse HEAD)"
-tag='component/fixture/v1.2.3'
+tag="$FIXTURE_TAG"
 git tag -a "$tag" -m 'release fixture'
 tag_sha="$(git rev-parse "refs/tags/${tag}")"
 printf 'later main\n' > payload.txt
@@ -85,7 +88,7 @@ jq -n --arg tag "$tag" --arg sha "$tag_sha" --arg commit "$release_commit" --slu
 # falling through to an installed CLI or contacting a service.
 gh() {
     printf '%s\n' "$*" >> "$FIXTURE_ROOT/api.calls"
-    if [[ "$#" == 2 && "$1" == api && "$2" == repos/example/reference/git/ref/tags/component/fixture/v1.2.3 ]]; then
+    if [[ "$#" == 2 && "$1" == api && "$2" == "repos/example/reference/git/ref/tags/${FIXTURE_TAG}" ]]; then
         cat "$FIXTURE_ROOT/ref.json"
     elif [[ "$#" == 2 && "$1" == api && "$2" == "repos/example/reference/git/tags/$(cat "$FIXTURE_ROOT/expected-tag-object.txt")" ]]; then
         cat "$FIXTURE_ROOT/tag.json"
@@ -131,7 +134,7 @@ export GITHUB_OUTPUT="$FIXTURE_ROOT/bundle.outputs"
 bash --noprofile --norc "$FIXTURE_ROOT/bundle.sh"
 archive="$(sed -n 's/^path=//p' "$GITHUB_OUTPUT")"
 gzip -dc "$archive" | git get-tar-commit-id > "$FIXTURE_ROOT/archived-commit.txt"
-tar -xOf "$archive" reference-component-fixture-v1.2.3/payload.txt > "$FIXTURE_ROOT/bundled-payload.txt"
+tar -xOf "$archive" "reference-${tag//\//-}/payload.txt" > "$FIXTURE_ROOT/bundled-payload.txt"
 '@
             Set-Content (Join-Path $root 'fixture.sh') -Value ($fixture -replace "`r`n", "`n") -Encoding utf8NoBOM
             $start = [System.Diagnostics.ProcessStartInfo]::new('bash')
@@ -140,6 +143,7 @@ tar -xOf "$archive" reference-component-fixture-v1.2.3/payload.txt > "$FIXTURE_R
             $start.ArgumentList.Add('fixture.sh')
             $start.WorkingDirectory = $root
             $start.Environment['FIXTURE_CASE'] = $Case
+            $start.Environment['FIXTURE_TAG'] = $ReleaseTag
             $start.UseShellExecute = $false
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
@@ -171,8 +175,8 @@ tar -xOf "$archive" reference-component-fixture-v1.2.3/payload.txt > "$FIXTURE_R
     }
 
     It 'rejects invalid GitHub ref metadata: <Name>' -ForEach @(
-        @{ Name = 'different exact tag'; Ref = @{ ref = 'refs/tags/component/fixture/v1.2.30' } }
-        @{ Name = 'branch ref'; Ref = @{ ref = 'refs/heads/component/fixture/v1.2.3' } }
+        @{ Name = 'different exact tag'; Ref = @{ ref = 'refs/tags/v9.9.9' } }
+        @{ Name = 'branch ref'; Ref = @{ ref = 'refs/heads/main' } }
         @{ Name = 'missing ref'; Ref = @{ ref = $null } }
         @{ Name = 'lightweight tag'; Ref = @{ object = @{ type = 'commit' } } }
         @{ Name = 'missing type'; Ref = @{ object = @{ type = $null } } }
