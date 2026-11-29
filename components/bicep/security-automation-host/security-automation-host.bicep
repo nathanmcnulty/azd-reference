@@ -295,3 +295,8 @@ output workflowName string = computeMode == 'logic-app' ? workflow.name : ''
 output principalId string = useFunction ? function!.identity.principalId : (useAutomation ? automation!.identity.principalId : '')
 output solution string = solutionName
 output scheduledProcessingEnabled bool = effectiveScheduleEnabled && hosted
+
+output automationAccountId string = useAutomation ? automation.id : ''
+output storageAccountId string = hosted ? storage.id : ''
+output functionAppId string = useFunction ? function.id : ''
+output workflowId string = computeMode == 'logic-app' ? workflow.id : ''
