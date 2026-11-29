@@ -390,6 +390,18 @@ if ($null -ne $OwnershipSession) {
         $_.after.isReady -eq $true -and $_.after.isDraft -eq $false
       })
       $boundPrincipalMatches = $endpointBindings.Count -eq 1
+      if ($boundPrincipalMatches) {
+        $expected = $endpointBindings[0].expected
+        foreach ($field in @('runtimePrincipalId', 'servicePrincipalId')) {
+          # Journal GUIDs use lowercase canonical form, as does the verified target ID.
+          if ($expected.Contains($field) -and
+              ($expected[$field] -isnot [string] -or
+               -not [string]::Equals($expected[$field], $PrincipalObjectId, [StringComparison]::Ordinal))) {
+            $boundPrincipalMatches = $false
+            break
+          }
+        }
+      }
     }
   }
   if (-not $boundPrincipalMatches) {

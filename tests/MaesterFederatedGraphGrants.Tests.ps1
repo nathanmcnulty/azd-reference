@@ -24,7 +24,7 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
     $env:MAESTER_SETUP_CLIENT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     InModuleScope Maester-SetupHelpers {
       $tenant = '11111111-1111-4111-8111-111111111111'
-      $principal = '22222222-2222-4222-8222-222222222222'
+      $principal = '22222222-2222-4222-8222-22222222222a'
       $applicationId = '44444444-4444-4444-8444-444444444444'
       $applicationObjectId = '55555555-5555-4555-8555-555555555555'
       $issuer = 'https://token.actions.githubusercontent.com'
@@ -124,10 +124,20 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
   }
 
   It 'requires an exact applied ADO endpoint binding for journaled federated grants (<Receipt>)' -ForEach @(
-    @{Receipt='missing'}, @{Receipt='different'}, @{Receipt='verified'}
+    @{Receipt='missing'; Accept=$false; Metadata=@{}}
+    @{Receipt='different trust'; Accept=$false; Metadata=@{}}
+    @{Receipt='no principal metadata'; Accept=$true; Metadata=@{}}
+    @{Receipt='both principal IDs match'; Accept=$true; Metadata=@{runtimePrincipalId='match'; servicePrincipalId='match'}}
+    @{Receipt='different runtime principal'; Accept=$false; Metadata=@{runtimePrincipalId='different'}}
+    @{Receipt='different service principal'; Accept=$false; Metadata=@{servicePrincipalId='different'}}
+    @{Receipt='only runtime principal matches'; Accept=$false; Metadata=@{runtimePrincipalId='match'; servicePrincipalId='different'}}
+    @{Receipt='only service principal matches'; Accept=$false; Metadata=@{runtimePrincipalId='different'; servicePrincipalId='match'}}
+    @{Receipt='null runtime principal'; Accept=$false; Metadata=@{}; Malformed=@{runtimePrincipalId=$null}}
+    @{Receipt='array service principal'; Accept=$false; Metadata=@{}; Malformed=@{servicePrincipalId=@('22222222-2222-4222-8222-22222222222a')}}
+    @{Receipt='noncanonical service principal'; Accept=$false; Metadata=@{}; Malformed=@{servicePrincipalId='22222222-2222-4222-8222-22222222222A'}}
   ) {
-    InModuleScope Maester-SetupHelpers -Parameters @{Receipt=$Receipt} {
-      param($Receipt)
+    InModuleScope Maester-SetupHelpers -Parameters @{Receipt=$Receipt; Accept=$Accept; Metadata=$Metadata; Malformed=$Malformed} {
+      param($Receipt, $Accept, $Metadata, $Malformed)
       $state = $global:MaesterFederatedGrantState
       $parameters = $state.Params
       $organization = '77777777-7777-4777-8777-777777777777'
@@ -142,21 +152,31 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
         if ($Receipt -ne 'missing') {
           $expected = @{organizationId=$organization;projectId=$project;serviceConnectionId=$endpoint
             applicationObjectId=$state.ApplicationObjectId;appId=$state.ApplicationId}
+          foreach ($field in $Metadata.Keys) {
+            $expected[$field] = if ($Metadata[$field] -eq 'match') { $state.Principal } else { $state.ApplicationObjectId }
+          }
           $after = @{appId=$state.ApplicationId;scope=$binding.resourceGroupId;isReady=$true;isDraft=$false
             issuer=$parameters.ExpectedFederatedCredentialIssuer;subject=$parameters.ExpectedFederatedCredentialSubject}
-          if ($Receipt -eq 'different') { $after.subject = 'different-trust' }
+          if ($Receipt -eq 'different trust') { $after.subject = 'different-trust' }
           $operation = Start-MaesterOwnedOperation -Session $session -Key 'endpoint-binding' -Kind AdoServiceConnectionBinding -Ownership Mutation -PlanHash ('a'*64) -Expected $expected -Before $after -After $after
           $null = Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{serviceConnectionId=$endpoint}
         }
         $plan = & $global:MaesterFederatedGrantPath @parameters
-        if ($Receipt -eq 'verified') {
+        if ($Accept) {
           $null = & $global:MaesterFederatedGrantPath @parameters -Apply -ApprovedPlanHash $plan.planHash -OwnershipSession $session
           @($state.Requests | Where-Object Method -eq 'POST').Count | Should -Be 1
           @((Get-MaesterOwnershipJournal $session).records | Where-Object kind -eq 'GraphAppRoleAssignment').Count | Should -Be 1
         } else {
+          $journalHash = (Get-FileHash -LiteralPath $session.JournalPath).Hash
+          if ($null -ne $Malformed) {
+            # Exercise the binding guard directly while keeping the disk receipt valid.
+            $state.Journal = Get-MaesterOwnershipJournal $session
+            foreach ($field in $Malformed.Keys) { $state.Journal.records[0].expected[$field] = $Malformed[$field] }
+            Mock Get-MaesterOwnershipJournal { $global:MaesterFederatedGrantState.Journal }
+          }
           { & $global:MaesterFederatedGrantPath @parameters -Apply -ApprovedPlanHash $plan.planHash -OwnershipSession $session } | Should -Throw '*exact deployment binding*'
           @($state.Requests | Where-Object Method -ne 'GET').Count | Should -Be 0
-          @((Get-MaesterOwnershipJournal $session).records | Where-Object kind -eq 'GraphAppRoleAssignment').Count | Should -Be 0
+          (Get-FileHash -LiteralPath $session.JournalPath).Hash | Should -BeExactly $journalHash
         }
       } finally { $session.Dispose() }
     }

@@ -114,7 +114,9 @@ reviewed source revision. Managed identity setup uses the existing
 `runtimePrincipalId` binding captured from the verified deployment. Azure DevOps
 setup can use its existing applied endpoint-binding receipt when it matches the
 selected organization and project, application IDs and verified federation tuple.
-If the journal records a runtime principal ID, that ID must match. Setup stops
+Each runtime or service principal ID present in that receipt must match the
+verified Graph principal. If the journal has an explicit runtime principal
+binding, that binding takes precedence and must match. Setup stops
 when the deployment lacks either applicable binding, including for adopted
 identities that lack binding evidence. Do not edit existing journals to create
 that evidence.
