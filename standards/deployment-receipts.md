@@ -61,8 +61,11 @@ identifier. `generatedAt` records receipt creation. The caller supplies the
 distinct operation-completion time as `lastSuccessfulDeploymentAt`, which must
 not be later than receipt creation. Timestamps are serialized in UTC using the
 round-trip format. A 1.2 receipt also records whether a component lock was
-verified, not applicable, unknown, or unsupported. A verified lock includes its SHA-256. Put full component and file-hash manifests in the bounded
-payload-readback artifact; the receipt carries its relative path and digest.
+verified, not applicable, unknown, or unsupported. A verified lock includes its
+SHA-256. The bounded payload-readback artifact holds the component and file-hash
+manifests. The receipt carries its relative path and digest. The writer rejects
+an output path that resolves to the artifact path. Both paths must be free of
+symbolic links and reparse points.
 
 The receipt writer validates those relationships and the JSON schema. It still
 records producer assertions. A consumer must check the referenced bounded

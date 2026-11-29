@@ -234,7 +234,7 @@ function Assert-AzdReceiptShape {
         catch { throw 'Deployment provenance timestamps must be valid date-time values.' }
         if ($lastSuccessfulAt -gt $receiptGeneratedAt) { throw 'Last successful deployment time cannot be later than receipt generation time.' }
         $payloadArtifact = [string] (Get-AzdReceiptProperty -Object $deploymentProvenance -Name 'payloadReadbackArtifact')
-        Assert-AzdReceiptArtifactPath -Path $payloadArtifact
+        $null = Assert-AzdReceiptOutputPath -OutputPath $payloadArtifact
         $payloadHash = [string] (Get-AzdReceiptProperty -Object $deploymentProvenance -Name 'payloadReadbackSha256')
         if ($payloadHash -notmatch '^[0-9a-f]{64}$') { throw 'Payload readback must include a lowercase SHA-256 digest.' }
         $artifacts = @(Get-AzdReceiptProperty -Object $Receipt -Name 'artifacts')
@@ -355,7 +355,7 @@ function New-AzdDeploymentReceipt {
         elseif ($PSBoundParameters.ContainsKey('ComponentLockSha256')) {
             throw 'A component lock digest is allowed only when ComponentLockStatus is verified.'
         }
-        Assert-AzdReceiptArtifactPath -Path $PayloadReadbackArtifact
+        $null = Assert-AzdReceiptOutputPath -OutputPath $PayloadReadbackArtifact
         if (@($Artifacts | Where-Object { [string]::Equals([string] $_, $PayloadReadbackArtifact, [System.StringComparison]::Ordinal) }).Count -ne 1) {
             throw 'PayloadReadbackArtifact must appear exactly once in Artifacts.'
         }
@@ -425,6 +425,18 @@ function Write-AzdDeploymentReceipt {
 
     Assert-AzdReceiptSafePath -RepositoryRoot $root -Segments $segments -Message 'OutputPath cannot traverse a symbolic link or reparse point.'
     Assert-AzdReceiptShape -Receipt $Receipt
+    $readbackSegments = $null
+    if ((Get-AzdReceiptProperty -Object $Receipt -Name 'schemaVersion') -eq '1.2') {
+        $details = Get-AzdReceiptProperty -Object $Receipt -Name 'details'
+        $provenance = Get-AzdReceiptProperty -Object $details -Name 'azdDeploymentProvenance'
+        $readbackArtifact = Get-AzdReceiptProperty -Object $provenance -Name 'payloadReadbackArtifact'
+        $readbackPath = [System.IO.Path]::GetFullPath((Join-Path $root $readbackArtifact))
+        if ([string]::Equals($target, $readbackPath, $comparison)) {
+            throw 'OutputPath cannot overwrite the payload-readback artifact.'
+        }
+        $readbackSegments = $readbackArtifact.Split('/')
+        Assert-AzdReceiptSafePath -RepositoryRoot $root -Segments $readbackSegments -Message 'Payload-readback artifact cannot traverse a symbolic link or reparse point.'
+    }
     if (-not (Test-Path -LiteralPath $SchemaPath -PathType Leaf)) { throw 'The deployment receipt schema is unavailable.' }
     $json = $Receipt | ConvertTo-Json -Depth 30
     $payload = $json + "`n"
@@ -445,6 +457,9 @@ function Write-AzdDeploymentReceipt {
             throw 'Output directory became a symbolic link or reparse point before the receipt could be committed.'
         }
         Assert-AzdReceiptSafePath -RepositoryRoot $root -Segments $segments -Message 'OutputPath became a symbolic link or reparse point before the receipt could be committed.'
+        if ($null -ne $readbackSegments) {
+            Assert-AzdReceiptSafePath -RepositoryRoot $root -Segments $readbackSegments -Message 'Payload-readback artifact became a symbolic link or reparse point before the receipt could be committed.'
+        }
         if (Test-Path -LiteralPath $target -PathType Container) {
             throw 'OutputPath became an existing directory before the receipt could be committed.'
         }
