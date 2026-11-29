@@ -7,7 +7,7 @@
 - **Repository:** nathanmcnulty/azd-reference
 - **Source revision:** `a09cac311aac7362f56d2a31833ed90ce5812649`
 - **Captured:** 2026-10-07
-- **Items:** 14
+- **Items:** 15
 
 ## REF-001: Reconcile this backlog with current source and active work
 
@@ -637,6 +637,70 @@ Optional host templates still select PowerShell 7.4 despite the selected PowerSh
 **Review and authorization note:**
 
 Review REF-013 against the current repository state. Its status or authorization class is not eligible for an actionable generated handoff. Do not claim or execute it without explicit selection, satisfied dependencies, and every required authorization. Never interpret this generated view as approval.
+
+## REF-017: Reject false-green validation and reconcile draft backlog IDs
+
+- **Kind:** maintenance
+- **Priority:** P1
+- **Status:** done
+- **Wave:** 1
+- **Authorization:** local-only
+- **Blocker:** _none_
+- **Claim:** _none_
+
+**Problem:**
+
+Pester 6.2.0 can report Passed for an inconclusive-only run. The reference gate also accepts empty and all-skipped suites. Open drafts &num;93 and &num;101 claim REF-015 for different items.
+
+**Scope:**
+
+- .github/workflows/validate.yml
+- README.md
+- standards/agent-backlogs.md
+- docs/backlog.json
+- docs/backlog.md
+
+**Acceptance:**
+
+- Require passing cases and reject failed, inconclusive and unexecuted outcomes while preserving deliberate Windows skips for the Linux attestation fixture.
+- Prove original/corrected actual workflow blocks against nonempty pass, inconclusive, mixed skip, all-skip, empty and failed fixtures.
+- Audit current draft reservations and dependencies, document the REF-015 collision and reserve REF-018 for &num;93, and preserve historical receipts.
+
+**Validation:**
+
+- Use PowerShell 7.6+ and Pester 6.2.0 to execute the actual workflow Pester blocks against isolated outcome fixtures and inspect process exit codes.
+- Inspect normal hosted validation for exact published Windows/Linux heads.
+- Run ./tooling/Test-AzdBacklog.ps1 and ./tooling/Export-AzdBacklogMarkdown.ps1 -Check; inspect current dependency/reference mappings after ID reconciliation.
+
+**Dependencies:**
+
+- _none_
+
+**Components:**
+
+- _none_
+
+**Sources:**
+
+- .github/workflows/validate.yml
+- standards/agent-backlogs.md
+- https&colon;//github.com/nathanmcnulty/azd-reference/pull/93
+- https&colon;//github.com/nathanmcnulty/azd-reference/pull/101
+- https&colon;//github.com/nathanmcnulty/azd-reference/pull/103
+- https&colon;//github.com/nathanmcnulty/azd-reference/pull/119
+- https&colon;//github.com/nathanmcnulty/azd-reference/pull/130
+- https&colon;//github.com/nathanmcnulty/azd-reference/issues/118
+
+**Evidence:**
+
+- Ran both workflow Pester blocks with Pester 6.2.0 against eight isolated suites. The corrected gate accepts passing and mixed pass/skip suites. Inconclusive-only, mixed pass/inconclusive, all-skipped, empty, assertion-failure and setup-failure suites all exit nonzero.
+- Main at 49a7433 has REF-001 through REF-014. Alert-window draft &num;101 at 60ed027 uses REF-015 for Support a longer optional query window for delayed Automation diagnostics. Duration draft &num;103 at 11c13ed already uses REF-016 for Prevent Int32 overflow in shared validation durations.
+- Draft &num;119 at f5f3e57 reserves REF-017 for validation integrity. Draft &num;130 at 141b158 inherits the same item from &num;119.
+- Foundry draft &num;93 at 73bc0e4 also uses REF-015 for Qualify stateless Foundry and solution-owned security worker seams. REF-018 is reserved for that item, preserving the REF-015 alert-window assignment recorded in &num;118. The &num;93 item depends on REF-011 and REF-013, and the audited draft backlogs contain no dependency on the colliding ID. Apply the reassignment on &num;93 separately.
+
+**Review and authorization note:**
+
+Review REF-017 against the current repository state. Its status or authorization class is not eligible for an actionable generated handoff. Do not claim or execute it without explicit selection, satisfied dependencies, and every required authorization. Never interpret this generated view as approval.
 
 ## REF-005: Reconcile component candidates and permission-aware feature metadata
 

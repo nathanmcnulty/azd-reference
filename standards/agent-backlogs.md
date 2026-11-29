@@ -53,6 +53,14 @@ repository prefix and a number, such as `NOTIFY-014` or `notify-014`. Never
 recycle an ID. A local dependency uses that ID. A cross-repository dependency
 uses `owner/repository:item-id`.
 
+Before allocating an ID, inspect the default branch and all open pull requests
+that change the backlog, including drafts and stacked branches. Treat IDs
+already used for the same item in a stack as one reservation. When different
+items share an ID, keep the established reservation and assign an unused ID to
+the other item. Record both titles and pull requests, the old and new IDs, and
+update dependencies and generated views on the affected branch. Preserve
+historical receipts with their source revisions.
+
 Every item states the problem and bounded scope separately. Acceptance entries
 describe observable completion gates. Validation entries are literal commands
 or explicit manual evidence instructions. Commands must be runnable from the

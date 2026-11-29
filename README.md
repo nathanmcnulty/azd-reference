@@ -16,13 +16,21 @@ The test baseline is Pester 6.2 or later; CI selects Pester 6.2.0 explicitly.
 Install-Module Pester -MinimumVersion 6.2.0 -Scope CurrentUser
 Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Scope CurrentUser
 Import-Module Pester -MinimumVersion 6.2.0 -Force
-Invoke-Pester ./tests -CI
+$result = Invoke-Pester ./tests -CI -PassThru
+if ($result.Result -ne 'Passed' -or -not ($result.PassedCount -gt 0) -or
+    $result.InconclusiveCount -ne 0 -or $result.NotRunCount -ne 0) {
+    throw "Contract tests did not complete successfully. Result=$($result.Result), passed=$($result.PassedCount), inconclusive=$($result.InconclusiveCount), not run=$($result.NotRunCount), skipped=$($result.SkippedCount)."
+}
 ```
 
 CI uses the PowerShell supplied by the GitHub-hosted Windows and Ubuntu images
 and fails if it is below the supported minimum. Intune endpoint payloads have
 an explicit Windows PowerShell 5.1 service contract; authoring and publishing
 tools use the repository baseline.
+
+The Linux-only attestation producer fixture is deliberately skipped on Windows.
+The validation gate allows skips alongside passing tests and rejects suites
+with zero passing tests, inconclusive tests, or tests marked NotRun.
 
 ## Principles
 
