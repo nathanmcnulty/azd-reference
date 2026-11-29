@@ -32,7 +32,11 @@ Describe 'Maester nested planning preserves the entrypoint imports' {
               return [pscustomobject]@{ value = @() }
             }
             "*/servicePrincipals/$script:fixturePrincipalId?*" {
-              return [pscustomobject]@{ id = $script:fixturePrincipalId; servicePrincipalType = 'ManagedIdentity' }
+              return [pscustomobject]@{
+                id = $script:fixturePrincipalId
+                appId = '44444444-4444-4444-8444-444444444444'
+                servicePrincipalType = 'ManagedIdentity'
+              }
             }
             '*/servicePrincipals?*' {
               return [pscustomobject]@{ value = @([pscustomobject]@{
