@@ -1,6 +1,6 @@
 # Optional stateless Foundry prompt agent
 
-`foundry-stateless-agent@0.1.1` is a source-only pilot. It uses the existing
+`foundry-stateless-agent@0.1.2` is a source-only pilot. It uses the existing
 component manifest, immutable source revision, SHA-256 lock, synchronization and
 drift checks. It is not a new deployment framework or a signed component release.
 Exchange is the first planned consumer; a generic report-advisory consumer is the
@@ -64,7 +64,8 @@ The account/project IDs and project endpoint are outputs for exact readback.
    providing the deployment endpoint, exact name/version and definition plus the
    verified receipt. The function compares all bindings before HTTP. Saved agent
    versions are immutable, so runtime does not need agent-definition GET rights.
-   A mismatch blocks the request.
+   All binding values must be strings and match exactly. Refresh setup receipts
+   from earlier component versions through exact-version readback.
 
 The response request uses `agent_reference` with an explicit version on
 `/openai/v1/responses`, with `store=false`, `background=false`, `stream=false`,

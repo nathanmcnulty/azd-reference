@@ -90,6 +90,11 @@ function Assert-AzdFoundryDefinition {
     }
 }
 
+function ConvertFrom-AzdFoundryJson {
+    param([Parameter(Mandatory)][string] $Json)
+    return ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String -Depth 40 -ErrorAction Stop
+}
+
 function Invoke-AzdFoundryHttp {
     param(
         [Parameter(Mandatory)][ValidateSet('GET', 'POST')][string] $Method,
@@ -132,7 +137,7 @@ function Invoke-AzdFoundryHttp {
             }
         }
         finally { $deadline.Dispose() }
-        try { return [Text.Encoding]::UTF8.GetString($memory.ToArray()) | ConvertFrom-Json -AsHashtable -Depth 40 -ErrorAction Stop }
+        try { return ConvertFrom-AzdFoundryJson ([Text.Encoding]::UTF8.GetString($memory.ToArray())) }
         catch { throw [InvalidOperationException]::new('Foundry returned invalid or excessively nested JSON.') }
     }
     catch {
@@ -179,7 +184,7 @@ function Test-AzdFoundryAgentVersion {
         }
     }
     return [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.1'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.2'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -220,12 +225,15 @@ function Invoke-AzdFoundryStatelessResponse {
     $endpoint = Resolve-AzdFoundryProjectEndpoint $ProjectEndpoint
     Assert-AzdFoundryDefinition $Definition
     $expected = [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.1'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.2'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
     foreach ($key in $expected.Keys) {
-        if ($VerificationReceipt[$key] -cne $expected[$key]) { throw 'The setup verification receipt does not match this exact agent configuration.' }
+        $actualBinding = $VerificationReceipt[$key]
+        if ($actualBinding -isnot [string] -or -not [string]::Equals($actualBinding, $expected[$key], [StringComparison]::Ordinal)) {
+            throw 'The setup verification receipt does not match this exact agent configuration.'
+        }
     }
     # Saved agent versions are immutable. Reuse the protected setup receipt without granting runtime definition-read authority.
     $receipt = $expected
@@ -258,7 +266,7 @@ function Invoke-AzdFoundryStatelessResponse {
     $schema = ConvertTo-AzdFoundryCanonicalJson $Definition['text']['format']['schema']
     try {
         if (-not (Test-Json -Json $outputText -Schema $schema -ErrorAction Stop)) { throw 'Invalid output.' }
-        $result = ConvertFrom-Json -InputObject $outputText -AsHashtable -Depth 40 -ErrorAction Stop
+        $result = ConvertFrom-AzdFoundryJson $outputText
     }
     catch { throw 'Foundry output does not match the reviewed JSON schema.' }
     $receipt.status = 'completed'

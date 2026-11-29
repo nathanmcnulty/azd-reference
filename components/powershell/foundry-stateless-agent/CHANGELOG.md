@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Compare all setup receipt bindings as ordinal strings and reject other JSON types before transport.
+- Preserve date-shaped strings in Foundry HTTP payloads and validated structured output.
+- Sync the new immutable revision and refresh the setup receipt using exact-version readback.
+
 ## 0.1.1
 
 - Enforce Azure's two-character project-name minimum and assert the compiled constraint.

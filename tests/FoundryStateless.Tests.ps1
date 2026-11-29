@@ -18,6 +18,8 @@ Describe 'Stateless Foundry boundaries' {
     It 'sends exactly one version-bound synchronous unstored response without conversation state' {
         $result = Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'sanitized facts'
         $result.result.summary | Should -BeExactly 'review required'
+        $result.receipt.schemaVersion | Should -BeExactly '1.0'
+        $result.receipt.componentVersion | Should -BeExactly (Get-Module Azd.FoundryStateless).Version.ToString()
         $result.receipt.definitionSha256 | Should -Match '^[a-f0-9]{64}$'
         $result.receipt.store | Should -BeFalse
         ($result.receipt | ConvertTo-Json) | Should -Not -Match 'synthetic-token|sanitized facts|review required|instructions'
@@ -44,13 +46,40 @@ Describe 'Stateless Foundry boundaries' {
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 0 -Exactly -ParameterFilter { $Method -eq 'POST' }
     }
     It 'rejects mismatched verification receipt before inference' {
-        foreach ($key in @('agentName', 'agentVersion', 'projectEndpoint', 'definitionSha256', 'modelDeployment', 'status')) {
+        foreach ($key in @($script:receipt.Keys)) {
             $saved = $script:receipt[$key]
             $script:receipt[$key] = 'other'
             { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
             $script:receipt[$key] = $saved
         }
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 0 -Exactly -ParameterFilter { $Method -eq 'POST' }
+    }
+    It 'requires every receipt binding to be a scalar string before calling the service' {
+        foreach ($key in @($script:receipt.Keys)) {
+            $saved = $script:receipt[$key]
+            $invalidBindings = [object[]]::new(5)
+            $invalidBindings[0] = @($saved)
+            $invalidBindings[1] = @{ value = $saved }
+            $invalidBindings[2] = 7
+            $invalidBindings[3] = $true
+            $invalidBindings[4] = $null
+            foreach ($binding in $invalidBindings) {
+                $script:receipt[$key] = $binding
+                { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
+            }
+            $script:receipt[$key] = $saved
+        }
+        # BeforeEach reads the initial receipt. Rejected invocations add no transport calls.
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly -ParameterFilter { $Method -eq 'GET' }
+    }
+    It 'rejects case changes and setup receipts from the previous component version' {
+        $script:receipt.status = 'Verified'
+        { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
+        $script:receipt.status = 'verified'
+        $script:receipt.componentVersion = '0.1.1'
+        { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
     }
     It 'rejects changed persisted tools, instructions or schemas before inference' {
         foreach ($key in @('tools', 'instructions', 'text')) {
@@ -79,6 +108,14 @@ Describe 'Stateless Foundry boundaries' {
         $script:response.output[1].content[0].text = '{"summary":"ok","approved":true}'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*reviewed JSON schema*'
     }
+    It 'preserves date-shaped output strings after schema validation' {
+        $timestamp = '2026-01-02T03:04:05.123+05:30'
+        $script:response.output[1].content[0].text = @{ summary = $timestamp } | ConvertTo-Json -Compress
+        $result = Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts'
+        $result.result.summary | Should -BeOfType [string]
+        $result.result.summary | Should -BeExactly $timestamp
+        $result.receipt.definitionSha256 | Should -BeExactly $script:receipt.definitionSha256
+    }
     It 'bounds UTF-8 input before sending any request' {
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText ('é' * 40000) } | Should -Throw '*UTF-8 bytes*'
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 0 -Exactly -ParameterFilter { $Method -eq 'POST' }
@@ -105,6 +142,22 @@ Describe 'Stateless Foundry boundaries' {
     }
 }
 Describe 'Foundry provenance and transport invariants' {
+    It 'preserves date-shaped wire strings for exact definition readback and hashing' {
+        InModuleScope Azd.FoundryStateless {
+            $timestamp = '2026-01-02T03:04:05.123+05:30'
+            $schema = @{ type = 'object'; additionalProperties = $false; properties = @{ summary = @{ type = 'string'; const = $timestamp } }; required = @('summary') }
+            $definition = New-AzdFoundryAgentDefinition -ModelDeployment model -Instructions $timestamp -OutputSchema $schema
+            $wire = @{ name = 'agent'; version = '1'; definition = $definition } | ConvertTo-Json -Depth 40 -Compress
+            $decoded = ConvertFrom-AzdFoundryJson $wire
+            $decoded.definition.instructions | Should -BeOfType [string]
+            $decoded.definition.instructions | Should -BeExactly $timestamp
+            $decoded.definition.text.format.schema.properties.summary.const | Should -BeOfType [string]
+            $decoded.definition.text.format.schema.properties.summary.const | Should -BeExactly $timestamp
+            Mock Invoke-AzdFoundryHttp { $decoded }
+            $receipt = Test-AzdFoundryAgentVersion -ProjectEndpoint 'https://fixture.services.ai.azure.com/api/projects/review' -AgentName agent -AgentVersion 1 -Definition $definition -AccessToken (ConvertTo-SecureString synthetic -AsPlainText -Force)
+            $receipt.definitionSha256 | Should -BeExactly (Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $definition))
+        }
+    }
     It 'uses ordinal schema-key hashing across cultures' {
         InModuleScope Azd.FoundryStateless {
             $old = [Threading.Thread]::CurrentThread.CurrentCulture
