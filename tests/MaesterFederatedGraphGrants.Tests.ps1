@@ -66,7 +66,7 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
       }
       # The real command and approval hash run, but every external boundary is a
       # strict double. Unexpected authentication or endpoints must fail the test.
-      Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' }
+      Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-OwnershipJournal.psm1' }
       Mock Assert-GraphAccess { throw 'Unexpected authentication in an offline test.' }
       Mock Test-MaesterGraphSession { $true }
       Mock Get-MaesterGraphSetupClientId {
