@@ -263,20 +263,56 @@ Describe 'Exact Graph parent and child handler inventory' {
 
 Describe 'Finite ADO exact identity and concurrency checks' {
   BeforeEach {
-    $global:CleanupFixtureState=@{Revision=3;RepoChanged=$false;ForeignPipeline=$false;Shared=$false;AppChanged=$false;ScopeChanged=$false}
+    $global:CleanupFixtureState=@{Revision=3;RepoChanged=$false;ForeignPipeline=$false;Shared=$false;AppChanged=$false;ScopeChanged=$false;PermissionShape='valid'}
     Mock Assert-MaesterCleanupAdoAuthority -ModuleName Maester-PreDownCleanup {}
     Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup {
       param($Binding,$Method,$Path)
       $project='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';$repository='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';$endpoint='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
       if ($Path -match '/build/definitions/42\?') { return @{StatusCode=200;Value=@{id=42;revision=$global:CleanupFixtureState.Revision;project=@{id=$project};repository=@{id=$repository;defaultBranch='refs/heads/main'};process=@{yamlFilename='azure-pipelines.yml'}}} }
       if ($Path -match '/serviceendpoint/endpoints/') { return @{StatusCode=200;Value=@{id=$endpoint;type='azurerm';isShared=$global:CleanupFixtureState.Shared;isReady=$true;url='https://management.azure.com/';authorization=@{scheme='WorkloadIdentityFederation';parameters=@{workloadIdentityFederationIssuer='https://issuer.example/';workloadIdentityFederationSubject='owned-subject';tenantid='tenant';serviceprincipalid=if($global:CleanupFixtureState.AppChanged){'foreign-app'}else{'owned-app'};scope=if($global:CleanupFixtureState.ScopeChanged){'/foreign'}else{'/owned/scope'}}};data=@{subscriptionId='subscription';isDraft=$false};serviceEndpointProjectReferences=@(@{projectReference=@{id=$project}})}} }
-      if ($Path -match '/pipelinepermissions/') { return @{StatusCode=200;Value=@{allPipelines=@{authorized=$true};pipelines=@()}} }
+      if ($Path -match '/pipelinepermissions/(?<type>[^/]+)/(?<id>[^?]+)') {
+        $inventory = @{resource=@{type=$Matches.type;id=$Matches.id};allPipelines=@{authorized=$true};pipelines=@()}
+        switch ($global:CleanupFixtureState.PermissionShape) {
+          absent { return @{StatusCode=404;Value=$null} }
+          incomplete { $inventory.Remove('pipelines') }
+          wrongResource { $inventory.resource.id = $project }
+          wrongType { $inventory.resource.type = 'other' }
+          stringAll { $inventory.allPipelines.authorized = 'false' }
+          stringPipeline { $inventory.pipelines = @(@{id=42;authorized='false'}) }
+          duplicatePipeline { $inventory.pipelines = @(@{id=42;authorized=$false},@{id=42;authorized=$false}) }
+          partial { $inventory.nextLink = 'next' }
+        }
+        return @{StatusCode=200;Value=$inventory}
+      }
       if ($Path -match '/build/definitions\?') { return @{StatusCode=200;Value=@{value=@(if($global:CleanupFixtureState.ForeignPipeline){@{id=77}})}} }
       if ($Path -match '/git/repositories/[^/]+\?') { return @{StatusCode=200;Value=@{id=$repository;project=@{id=$project}}} }
       if ($Path -match '/refs\?') { return @{StatusCode=200;Value=@{value=@(@{name='refs/heads/main';objectId=if($global:CleanupFixtureState.RepoChanged){'f'*40}else{'a'*40}})}} }
       if ($Path -match '/pullrequests\?') { return @{StatusCode=200;Value=@{value=@()}} }
       throw "Unexpected ADO fixture path $Path"
     }
+  }
+  It 'blocks both cleanup targets before mutation for <Shape> pipeline permission evidence' -ForEach @(
+    @{Shape='absent'}, @{Shape='incomplete'}, @{Shape='wrongResource'}, @{Shape='wrongType'},
+    @{Shape='stringAll'}, @{Shape='stringPipeline'}, @{Shape='duplicatePipeline'}, @{Shape='partial'}
+  ) {
+    $global:CleanupFixtureState.PermissionShape = $Shape
+    InModuleScope Maester-PreDownCleanup {
+      $project = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      $repository = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      $endpoint = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      $anchor = @{organizationId='org';projectId=$project}
+      $connection = @{operationId='endpoint';kind='AdoServiceConnection';ownership='Created';state='applied'
+        expected=($anchor + @{scope='/owned/scope';appId='owned-app'});exactIds=@{serviceConnectionId=$endpoint};after=@{}}
+      $repo = @{operationId='repo';kind='AdoRepository';ownership='Created';state='applied'
+        expected=$anchor;exactIds=@{repositoryId=$repository};after=@{}}
+      $publication = @{kind='AdoRepositoryPublication';operationId='publish';coveredByOperationId='repo';state='applied'
+        expected=@{branch='refs/heads/main'};after=@{commitId='a'*40}}
+      $journal = @{binding=@{tenantId='tenant';subscriptionId='subscription'};records=@($connection,$repo,$publication)}
+      $protection = @{clientIds=@();objectIds=@()}
+      { Get-MaesterCleanupTarget $connection $journal $protection } | Should -Throw '*pipeline-permissions inventory*'
+      { Get-MaesterCleanupTarget $repo $journal $protection } | Should -Throw '*pipeline-permissions inventory*'
+    }
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
   }
   It 'rejects an edited pipeline revision rather than deleting the new pipeline content' {
     InModuleScope Maester-PreDownCleanup {
@@ -590,7 +626,9 @@ Describe 'Bootstrap-style partial endpoint cleanup' {
     Mock Assert-MaesterCleanupAdoAuthority -ModuleName Maester-PreDownCleanup {}
     Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup {
       param($Binding,$Method,$Path)
-      if ($Path -match '/pipelinepermissions/') { return @{StatusCode=404;Value=$null} }
+      if ($Path -match '/pipelinepermissions/endpoint/(?<id>[^?]+)') {
+        return @{StatusCode=200;Value=@{resource=@{type='endpoint';id=$Matches.id};allPipelines=@{authorized=$false};pipelines=@()}}
+      }
       # The fixture mirrors Maester-AdoBootstrap's POST/snapshot provider shape:
       # isReady at top level, isDraft in data, federation in authorization.parameters.
       @{StatusCode=200;Value=[pscustomobject]@{

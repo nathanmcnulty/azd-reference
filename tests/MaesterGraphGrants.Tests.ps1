@@ -390,6 +390,24 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
       Remove-Variable MaesterGrantJournalSession -Scope Global
     }
 
+    It 'blocks journaled grants with <BindingCase> runtime principal binding before writes' -ForEach @(
+      @{BindingCase='missing'}, @{BindingCase='different'}
+    ) {
+      $global:MaesterGrantJournalSession.Dispose()
+      $root = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+      $null = New-Item -ItemType Directory -Path $root
+      if ($BindingCase -eq 'missing') { $binding.Remove('runtimePrincipalId') }
+      else { $binding.runtimePrincipalId = '99999999-9999-4999-8999-999999999999' }
+      $global:MaesterGrantJournalSession = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      InModuleScope Maester-SetupHelpers {
+        $params = @{TenantId=$global:MaesterGrantTestState.Tenant;PrincipalObjectId=$global:MaesterGrantTestState.Principal;AppRoleValues=@('Directory.Read.All');OwnershipSession=$global:MaesterGrantJournalSession}
+        $plan = & $global:MaesterGrantTestPath @params
+        { & $global:MaesterGrantTestPath @params -Apply -ApprovedPlanHash $plan.planHash } | Should -Throw '*exact deployment binding*'
+        @($global:MaesterGrantTestState.Requests | Where-Object Method -eq 'POST').Count | Should -Be 0
+        (Get-MaesterOwnershipJournal -Session $global:MaesterGrantJournalSession).records.Count | Should -Be 0
+      }
+    }
+
     It 'persists exact assignment identity immediately and keeps it after a no-op rerun' {
       InModuleScope Maester-SetupHelpers {
         $params = @{ TenantId = $global:MaesterGrantTestState.Tenant; PrincipalObjectId = $global:MaesterGrantTestState.Principal; AppRoleValues = @('Directory.Read.All'); OwnershipSession = $global:MaesterGrantJournalSession }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.2 - 2026-11-29
+
+- Require complete, typed, resource-bound pipeline permission inventories before deleting an owned Azure DevOps endpoint or repository.
+- Bind journaled Graph grants to the deployment’s exact runtime principal or its applied Azure DevOps endpoint binding and verified federated identity. See the [migration contract](../../../docs/maester-owned-lifecycle.md#hooks-402-migration-from-401).
+
 ## 4.0.1 - 2026-10-20
 
 - Integrate ownership receipts with the verified Process setup client, federated target checks and lossless credential timestamp handling. Checkpoint a mismatched Graph grant response directly as a conflict.

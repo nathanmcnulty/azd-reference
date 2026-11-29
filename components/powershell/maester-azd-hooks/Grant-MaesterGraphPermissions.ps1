@@ -365,12 +365,35 @@ if ($null -ne $OwnershipSession) {
   Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -ErrorAction Stop
   $journal = Get-MaesterOwnershipJournal -Session $OwnershipSession
   if ($journal.binding.tenantId -ine $TenantId -or
-      $journal.binding.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId) -or
-      ($journal.binding.Contains('runtimePrincipalId') -and $journal.binding.runtimePrincipalId -ine $PrincipalObjectId)) {
+      $journal.binding.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId)) {
     throw 'The ownership journal does not match this Graph grant target.'
   }
   if (@($journal.records | Where-Object { $_.state -in @('pending', 'deleting', 'conflict') }).Count) {
     throw 'The ownership journal contains unresolved operations. Resolve them before granting more access.'
+  }
+  $binding = $journal.binding
+  if ($binding.Contains('runtimePrincipalId')) {
+    $boundPrincipalMatches = $binding.runtimePrincipalId -ieq $PrincipalObjectId
+  } else {
+    $boundPrincipalMatches = $false
+    # ADO opens its journal before the runtime identity exists. Its applied
+    # endpoint binding ties the live Graph application and trust to this deployment.
+    if ($TargetType -ceq 'FederatedApplication' -and $binding.solutionName -ceq 'azure-devops' -and
+        $binding.Contains('organizationId') -and $binding.Contains('projectId')) {
+      $endpointBindings = @($journal.records | Where-Object {
+        $_.kind -ceq 'AdoServiceConnectionBinding' -and $_.state -ceq 'applied' -and
+        $_.expected.organizationId -ieq $binding.organizationId -and $_.expected.projectId -ieq $binding.projectId -and
+        $_.expected.serviceConnectionId -ieq $_.exactIds.serviceConnectionId -and
+        $_.expected.applicationObjectId -ieq $ExpectedApplicationObjectId -and
+        $_.expected.appId -ieq $ExpectedApplicationId -and $_.after.appId -ieq $ExpectedApplicationId -and
+        $_.after.issuer -ceq $ExpectedFederatedCredentialIssuer -and $_.after.subject -ceq $ExpectedFederatedCredentialSubject -and
+        $_.after.isReady -eq $true -and $_.after.isDraft -eq $false
+      })
+      $boundPrincipalMatches = $endpointBindings.Count -eq 1
+    }
+  }
+  if (-not $boundPrincipalMatches) {
+    throw 'The ownership journal lacks an exact deployment binding for this verified Graph grant principal.'
   }
 }
 $createdAssignment = $false

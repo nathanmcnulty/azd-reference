@@ -115,6 +115,39 @@ function Assert-MaesterCleanupCollection {
   return ,@($value)
 }
 
+function Assert-MaesterCleanupPipelinePermissions {
+  param($Response, [string]$ResourceType, [string]$ResourceId)
+  $inventory = $Response.Value
+  if ($Response.StatusCode -ne 200 -or
+      $null -ne (Get-MaesterCleanupField $inventory '@odata.nextLink') -or
+      $null -ne (Get-MaesterCleanupField $inventory 'nextLink') -or
+      $null -ne (Get-MaesterCleanupField $inventory 'continuationToken')) {
+    throw 'Cleanup requires a complete Azure DevOps pipeline-permissions inventory.'
+  }
+  $resource = Get-MaesterCleanupField $inventory 'resource'
+  $type = Get-MaesterCleanupField $resource 'type'
+  $id = Get-MaesterCleanupField $resource 'id'
+  if ($type -isnot [string] -or $id -isnot [string] -or $type -cne $ResourceType -or $id -ine $ResourceId) {
+    throw 'Azure DevOps pipeline-permissions inventory does not match the requested resource.'
+  }
+  $all = Get-MaesterCleanupField (Get-MaesterCleanupField $inventory 'allPipelines') 'authorized'
+  $pipelines = Get-MaesterCleanupField $inventory 'pipelines'
+  if ($all -isnot [bool] -or $pipelines -isnot [Collections.IList]) {
+    throw 'Azure DevOps pipeline-permissions inventory requires a boolean allPipelines authorization and an exact pipelines array.'
+  }
+  $seen = [Collections.Generic.HashSet[long]]::new()
+  foreach ($pipeline in $pipelines) {
+    $pipelineId = Get-MaesterCleanupField $pipeline 'id'
+    $authorized = Get-MaesterCleanupField $pipeline 'authorized'
+    if (($pipelineId -isnot [int] -and $pipelineId -isnot [long]) -or
+        $pipelineId -le 0 -or $pipelineId -gt [int]::MaxValue -or
+        $authorized -isnot [bool] -or -not $seen.Add($pipelineId)) {
+      throw 'Azure DevOps pipeline-permissions inventory requires unique positive pipeline IDs and boolean authorization.'
+    }
+  }
+  return @{ AllAuthorized = $all; AuthorizedPipelines = @($pipelines | Where-Object { Get-MaesterCleanupField $_ 'authorized' }) }
+}
+
 function Assert-MaesterCleanupEqual {
   param($Actual, $Expected, [string]$Label, [switch]$CaseSensitive)
   $equal = if ($CaseSensitive) { [string]$Actual -ceq [string]$Expected } else { [string]$Actual -ieq [string]$Expected }
@@ -550,17 +583,14 @@ function Get-MaesterCleanupTarget {
         }
       }
       $permissions=Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/pipelines/pipelinepermissions/endpoint/$($ids.serviceConnectionId)?api-version=7.1-preview.1"
-      if ($permissions.StatusCode -ne 404) {
-        $all=Get-MaesterCleanupField (Get-MaesterCleanupField $permissions.Value 'allPipelines') 'authorized' $false
-        if ($all) {
-          $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'endpoint' -and $_.expected.resourceId -ceq $ids.serviceConnectionId })
-          if ($allGrant.Count -ne 1) { throw 'Endpoint all-pipelines permission is not covered by its exact owned mutation receipt.' }
-          $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines endpoint dependents'
-          Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines endpoint dependent'
-        }
-        $authorized=@((Get-MaesterCleanupField $permissions.Value 'pipelines' @()) | Where-Object { Get-MaesterCleanupField $_ 'authorized' $false })
-        Assert-MaesterCleanupKnownChildren $authorized @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'endpoint-authorized pipeline'
+      $verifiedPermissions=Assert-MaesterCleanupPipelinePermissions $permissions 'endpoint' $ids.serviceConnectionId
+      if ($verifiedPermissions.AllAuthorized) {
+        $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'endpoint' -and $_.expected.resourceId -ceq $ids.serviceConnectionId })
+        if ($allGrant.Count -ne 1) { throw 'Endpoint all-pipelines permission is not covered by its exact owned mutation receipt.' }
+        $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines endpoint dependents'
+        Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines endpoint dependent'
       }
+      Assert-MaesterCleanupKnownChildren $verifiedPermissions.AuthorizedPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'endpoint-authorized pipeline'
     }
     AdoRepository {
       Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'id') $ids.repositoryId 'Azure DevOps repository ID'
@@ -579,17 +609,14 @@ function Get-MaesterCleanupTarget {
       }
       $repoResourceId="$($expected.projectId).$($ids.repositoryId)"
       $permissions=Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/pipelines/pipelinepermissions/repository/$repoResourceId`?api-version=7.1-preview.1"
-      if ($permissions.StatusCode -ne 404) {
-        $all=Get-MaesterCleanupField (Get-MaesterCleanupField $permissions.Value 'allPipelines') 'authorized' $false
-        if ($all) {
-          $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'repository' -and $_.expected.resourceId -ceq $repoResourceId })
-          if ($allGrant.Count -ne 1) { throw 'Repository all-pipelines permission is not covered by its exact owned mutation receipt.' }
-          $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines repository dependents'
-          Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines repository dependent'
-        }
-        $authorized=@((Get-MaesterCleanupField $permissions.Value 'pipelines' @()) | Where-Object { Get-MaesterCleanupField $_ 'authorized' $false })
-        Assert-MaesterCleanupKnownChildren $authorized @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'repository-authorized pipeline'
+      $verifiedPermissions=Assert-MaesterCleanupPipelinePermissions $permissions 'repository' $repoResourceId
+      if ($verifiedPermissions.AllAuthorized) {
+        $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'repository' -and $_.expected.resourceId -ceq $repoResourceId })
+        if ($allGrant.Count -ne 1) { throw 'Repository all-pipelines permission is not covered by its exact owned mutation receipt.' }
+        $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines repository dependents'
+        Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines repository dependent'
       }
+      Assert-MaesterCleanupKnownChildren $verifiedPermissions.AuthorizedPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'repository-authorized pipeline'
       $pullRequests=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/git/repositories/$($ids.repositoryId)/pullrequests?searchCriteria.status=all&api-version=7.1") 'repository pull requests'
       if ($pullRequests.Count) { throw 'Repository contains pull requests not owned by the setup receipt; preserving user collaboration.' }
       $definitions=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?repositoryId=$($ids.repositoryId)&repositoryType=TfsGit&api-version=7.1") 'repository pipeline dependents'

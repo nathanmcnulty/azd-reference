@@ -1,6 +1,6 @@
 # Maester ownership-aware lifecycle
 
-Hooks **4.0.1** retains the reviewed 2.1.0 Process-scoped consent contract, exact federated target checks and lossless credential timestamps. This is a breaking cleanup migration. Automatic cleanup requires exact ownership receipts. The four standalone consumers need a separate adoption that updates their preup, preprovision, setup, predown and postdown callers along with the canonical files and component locks.
+Hooks **4.0.2** retains the reviewed 2.1.0 Process-scoped consent contract, exact federated target checks and lossless credential timestamps. This is a breaking cleanup migration. Automatic cleanup requires exact ownership receipts. The four standalone consumers need a separate adoption that updates their preup, preprovision, setup, predown and postdown callers along with the canonical files and component locks.
 
 ## What `azd down` owns
 
@@ -106,3 +106,21 @@ introduced.
 This repair does not recover older unreceipted groups. A later GET, tags, deployment
 success or Activity Log cannot establish the required original 201 create response.
 A creation race returning 200 or uncertain Pending receipt remains blocked.
+
+## Hooks 4.0.2 migration from 4.0.1
+
+Synchronize the canonical hook files and component lock together from the exact
+reviewed source revision. Managed identity setup uses the existing
+`runtimePrincipalId` binding captured from the verified deployment. Azure DevOps
+setup can use its existing applied endpoint-binding receipt when it matches the
+selected organization and project, application IDs and verified federation tuple.
+If the journal records a runtime principal ID, that ID must match. Setup stops
+when the deployment lacks either applicable binding, including for adopted
+identities that lack binding evidence. Do not edit existing journals to create
+that evidence.
+
+Both Azure DevOps cleanup paths require a successful pipeline-permissions
+response for the exact endpoint or project-qualified repository. The response
+must explicitly include a boolean all-pipelines authorization and an array of
+pipeline IDs with boolean authorization. Missing or incomplete inventories,
+including a permissions-route 404 for a still-present parent, block deletion.

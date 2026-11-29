@@ -10,12 +10,13 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
     $savedSetupClientId = [Environment]::GetEnvironmentVariable('MAESTER_SETUP_CLIENT_ID')
     Import-Module (Join-Path $hooksRoot 'Maester-SetupHelpers.psm1') -Force
     Import-Module (Join-Path $hooksRoot 'Maester-ConsentPlan.psm1') -Force
+    Import-Module (Join-Path $hooksRoot 'Maester-OwnershipJournal.psm1')
     $global:MaesterFederatedGrantPath = Join-Path $hooksRoot 'Grant-MaesterGraphPermissions.ps1'
   }
 
   AfterAll {
     [Environment]::SetEnvironmentVariable('MAESTER_SETUP_CLIENT_ID', $savedSetupClientId)
-    Remove-Module Maester-SetupHelpers, Maester-ConsentPlan -Force -ErrorAction SilentlyContinue
+    Remove-Module Maester-SetupHelpers, Maester-ConsentPlan, Maester-OwnershipJournal -Force -ErrorAction SilentlyContinue
     Remove-Variable MaesterFederatedGrantPath, MaesterFederatedGrantState -Scope Global -ErrorAction SilentlyContinue
   }
 
@@ -112,12 +113,52 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
           if ($Method -eq 'GET') { return [pscustomobject]@{ value = @($state.Assignments.ToArray()) } }
           if ($Method -eq 'POST') {
             $assignment = $Body | ConvertFrom-Json
+            $assignment | Add-Member -NotePropertyName id -NotePropertyValue 'synthetic-assignment'
             $state.Assignments.Add($assignment)
             return $assignment
           }
         }
         throw "Unexpected offline request: $Method $Uri"
       }
+    }
+  }
+
+  It 'requires an exact applied ADO endpoint binding for journaled federated grants (<Receipt>)' -ForEach @(
+    @{Receipt='missing'}, @{Receipt='different'}, @{Receipt='verified'}
+  ) {
+    InModuleScope Maester-SetupHelpers -Parameters @{Receipt=$Receipt} {
+      param($Receipt)
+      $state = $global:MaesterFederatedGrantState
+      $parameters = $state.Params
+      $organization = '77777777-7777-4777-8777-777777777777'
+      $project = '88888888-8888-4888-8888-888888888888'
+      $endpoint = '99999999-9999-4999-8999-999999999999'
+      $subscription = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+      $binding = @{environmentName='test';solutionName='azure-devops';tenantId=$state.Tenant
+        setupClientId=$state.SetupClientId;subscriptionId=$subscription;resourceGroupId="/subscriptions/$subscription/resourceGroups/rg-test"
+        organizationId=$organization;projectId=$project}
+      $session = Open-MaesterOwnershipJournal -ProjectRoot (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName -Binding $binding
+      try {
+        if ($Receipt -ne 'missing') {
+          $expected = @{organizationId=$organization;projectId=$project;serviceConnectionId=$endpoint
+            applicationObjectId=$state.ApplicationObjectId;appId=$state.ApplicationId}
+          $after = @{appId=$state.ApplicationId;scope=$binding.resourceGroupId;isReady=$true;isDraft=$false
+            issuer=$parameters.ExpectedFederatedCredentialIssuer;subject=$parameters.ExpectedFederatedCredentialSubject}
+          if ($Receipt -eq 'different') { $after.subject = 'different-trust' }
+          $operation = Start-MaesterOwnedOperation -Session $session -Key 'endpoint-binding' -Kind AdoServiceConnectionBinding -Ownership Mutation -PlanHash ('a'*64) -Expected $expected -Before $after -After $after
+          $null = Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{serviceConnectionId=$endpoint}
+        }
+        $plan = & $global:MaesterFederatedGrantPath @parameters
+        if ($Receipt -eq 'verified') {
+          $null = & $global:MaesterFederatedGrantPath @parameters -Apply -ApprovedPlanHash $plan.planHash -OwnershipSession $session
+          @($state.Requests | Where-Object Method -eq 'POST').Count | Should -Be 1
+          @((Get-MaesterOwnershipJournal $session).records | Where-Object kind -eq 'GraphAppRoleAssignment').Count | Should -Be 1
+        } else {
+          { & $global:MaesterFederatedGrantPath @parameters -Apply -ApprovedPlanHash $plan.planHash -OwnershipSession $session } | Should -Throw '*exact deployment binding*'
+          @($state.Requests | Where-Object Method -ne 'GET').Count | Should -Be 0
+          @((Get-MaesterOwnershipJournal $session).records | Where-Object kind -eq 'GraphAppRoleAssignment').Count | Should -Be 0
+        }
+      } finally { $session.Dispose() }
     }
   }
 
