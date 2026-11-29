@@ -163,8 +163,8 @@ function Assert-SecurityPathHasNoLink {
     param([Parameter(Mandatory)][string]$Path)
     $cursor = $Path
     while ($cursor) {
-        if (Test-Path -LiteralPath $cursor) {
-            if ((Get-Item -LiteralPath $cursor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Evidence path traverses a link.' }
+        if ([IO.File]::Exists($cursor) -or [IO.Directory]::Exists($cursor)) {
+            if ([IO.File]::GetAttributes($cursor) -band [IO.FileAttributes]::ReparsePoint) { throw 'Evidence path traverses a link.' }
         }
         $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
@@ -176,7 +176,7 @@ function New-SecurityInvocationContext {
         [Parameter(Mandatory)][string]$EvidenceRoot)
     $Mode = if ($Mode -eq 'Hosted') { 'Hosted' } else { 'Offline' }
     $root = Get-SecurityFileSystemPath -Path $EvidenceRoot
-    if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw 'Evidence root must be an existing directory.' }
+    if (-not [IO.Directory]::Exists($root)) { throw 'Evidence root must be an existing directory.' }
     if ($Mode -eq 'Hosted') { Assert-SecurityPathHasNoLink -Path $root }
     # ImmutableDictionary is sealed; updates return a new value. No caller-owned backing map.
     return [Collections.Immutable.ImmutableDictionary[string,string]]::Empty.Add('contractVersion','2.0').Add('mode',$Mode).Add('evidenceRoot',$root).Add('invocationId',[guid]::NewGuid().ToString('D'))
@@ -193,7 +193,7 @@ function Assert-SecurityInvocationContext {
     if ($InvocationContext['contractVersion'] -cne '2.0' -or $InvocationContext['mode'] -cnotin @('Hosted','Offline') -or
         -not [guid]::TryParseExact($InvocationContext['invocationId'],'D',[ref]$id) -or $id -eq [guid]::Empty) { throw 'Invalid invocation context contract.' }
     $root=Get-SecurityFileSystemPath -Path $InvocationContext['evidenceRoot']
-    if ($root -cne $InvocationContext['evidenceRoot'] -or -not (Test-Path -LiteralPath $root -PathType Container)) { throw 'Invocation evidence root must be canonical and present.' }
+    if ($root -cne $InvocationContext['evidenceRoot'] -or -not [IO.Directory]::Exists($root)) { throw 'Invocation evidence root must be canonical and present.' }
     if ($InvocationContext['mode'] -ceq 'Hosted') { Assert-SecurityPathHasNoLink -Path $root }
 }
 
@@ -203,17 +203,18 @@ function Resolve-SecurityEvidencePath {
         [Parameter(Mandatory)][object]$InvocationContext)
     Assert-SecurityInvocationContext -InvocationContext $InvocationContext
     $directory=Get-SecurityFileSystemPath -Path $InputDirectory
-    $candidate=if ([IO.Path]::IsPathRooted($Path)) { $Path } else { Join-Path $directory $Path }
-    # Validate the original string too, before Join-Path can disguise a provider prefix.
+    # Validate the original string before combining it with the input directory.
     $null=Get-SecurityFileSystemPath -Path $Path
+    $candidate=[IO.Path]::Combine($directory,$Path)
     $resolved=Get-SecurityFileSystemPath -Path $candidate
     if ($InvocationContext['mode'] -ceq 'Hosted') {
         $comparison=if ($IsWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-        $boundary=$InvocationContext['evidenceRoot'].TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
+        $boundary=$InvocationContext['evidenceRoot']
+        if (-not [IO.Path]::EndsInDirectorySeparator($boundary)) { $boundary += [IO.Path]::DirectorySeparatorChar }
         if (-not $resolved.StartsWith($boundary,$comparison)) { throw 'Hosted evidence path escapes the downloaded evidence directory.' }
         Assert-SecurityPathHasNoLink -Path $resolved
     }
-    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) { throw 'Evidence file was not found.' }
+    if (-not [IO.File]::Exists($resolved)) { throw 'Evidence file was not found.' }
     return $resolved
 }
 

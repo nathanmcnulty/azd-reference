@@ -45,6 +45,15 @@ Describe 'Explicit immutable invocation context' {
         }
         { Resolve-SecurityEvidencePath -Path absent.txt -InputDirectory $root -InvocationContext $context } | Should -Throw '*not found*'
     }
+    It 'resolves hosted evidence under a Unix directory ending in a literal backslash' -Skip:$IsWindows {
+        $literalRoot=[IO.Path]::Combine($root,'evidence\')
+        $null=[IO.Directory]::CreateDirectory($literalRoot)
+        $file=[IO.Path]::Combine($literalRoot,'inside.txt')
+        [IO.File]::WriteAllText($file,'synthetic')
+        $literalContext=New-SecurityInvocationContext -Mode Hosted -EvidenceRoot $literalRoot
+        Resolve-SecurityEvidencePath -Path inside.txt -InputDirectory $literalRoot -InvocationContext $literalContext | Should -BeExactly $file
+        Resolve-SecurityEvidencePath -Path $file -InputDirectory $literalRoot -InvocationContext $literalContext | Should -BeExactly $file
+    }
     It 'rejects provider paths rather than treating them as evidence' {
         foreach($path in @('env:PATH','variable:value','https://example.invalid/evidence')) {
             { Resolve-SecurityEvidencePath -Path $path -InputDirectory $root -InvocationContext $context } | Should -Throw
