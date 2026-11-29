@@ -522,6 +522,11 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
     @{ mode = 'array startDateTime'; field = 'startDateTime'; value = @('2026-01-01T00:00:00Z') }
     @{ mode = 'array endDateTime'; field = 'endDateTime'; value = @('2027-01-01T00:00:00Z') }
     @{ mode = 'invalid date'; field = 'endDateTime'; value = 'not-a-date' }
+    @{ mode = 'wire timestamp without offset'; field = 'endDateTime'; value = '2027-01-01T00:00:00' }
+    @{ mode = 'wire timestamp without date'; field = 'endDateTime'; value = '00:00:00Z' }
+    @{ mode = 'wire timestamp with invalid offset'; field = 'endDateTime'; value = '2027-01-01T00:00:00+15:00' }
+    @{ mode = 'local DateTime'; field = 'endDateTime'; value = [datetime]::new(2027, 1, 1, 0, 0, 0, [DateTimeKind]::Local) }
+    @{ mode = 'unspecified DateTime'; field = 'endDateTime'; value = [datetime]::new(2027, 1, 1) }
     @{ mode = 'duplicate keyId'; field = ''; value = $null }
   ) {
     InModuleScope Maester-SetupHelpers -Parameters @{ mode = $mode; field = $field; value = $value } {
@@ -591,6 +596,40 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
       }
       ($plan | ConvertTo-Json -Depth 30) | Should -Not -Match 'synthetic-'
       @($state.Requests | Where-Object Method -ne 'GET').Count | Should -Be 0
+    }
+  }
+
+  It 'binds full timestamp precision and hashes equivalent instants identically across cultures' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterFederatedGrantState
+      $parameters = $state.Params
+      $credential = [pscustomobject]@{
+        keyId = '88888888-8888-4888-8888-888888888888'
+        startDateTime = '2026-01-01T00:00:00.1234567Z'
+        endDateTime = '2026-12-31T20:30:00.7654321-03:30'
+      }
+      $state.Application.keyCredentials = @($credential)
+      $savedCulture = [Globalization.CultureInfo]::CurrentCulture
+      try {
+        [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('fr-FR')
+        $wirePlan = & $global:MaesterFederatedGrantPath @parameters
+
+        [Globalization.CultureInfo]::CurrentCulture = [Globalization.CultureInfo]::GetCultureInfo('th-TH')
+        $credential.startDateTime = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc).AddTicks(1234567)
+        $credential.endDateTime = [DateTimeOffset]::new(2027, 1, 1, 5, 45, 0, [TimeSpan]::FromMinutes(345)).AddTicks(7654321)
+        $typedPlan = & $global:MaesterFederatedGrantPath @parameters
+        $typedMetadata = $typedPlan.details.targetProvenance.existingApplicationCredentials[0]
+        $typedMetadata.startDateTime | Should -BeExactly '2026-01-01T00:00:00.1234567+00:00'
+        $typedMetadata.endDateTime | Should -BeExactly '2027-01-01T00:00:00.7654321+00:00'
+        $typedPlan.planHash | Should -BeExactly $wirePlan.planHash
+
+        $credential.endDateTime = $credential.endDateTime.AddTicks(1)
+        $changedPlan = & $global:MaesterFederatedGrantPath @parameters
+        $changedPlan.planHash | Should -Not -Be $typedPlan.planHash
+        @($state.Requests | Where-Object Method -ne 'GET').Count | Should -Be 0
+      } finally {
+        [Globalization.CultureInfo]::CurrentCulture = $savedCulture
+      }
     }
   }
 

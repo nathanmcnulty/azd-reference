@@ -80,6 +80,7 @@ Describe 'Canonical Maester setup Graph session boundary' {
       })
       if ($Uri -like '/v1.0/servicePrincipals?*') { return $global:MaesterSetupSessionTestState.ServicePrincipal }
       if ($Uri -like '/v1.0/applications?*') { return $global:MaesterSetupSessionTestState.Application }
+      if ($OutputType -eq 'Json') { return '{"startDateTime":"2026-01-01T00:00:00.1234567+05:45"}' }
       [pscustomobject]@{ id = 'mock-response' }
     }
     Mock Get-AzCliAccessToken -ModuleName Maester-SetupHelpers { throw 'Graph setup must never acquire an Azure CLI token.' }
@@ -316,6 +317,17 @@ Describe 'Canonical Maester setup Graph session boundary' {
     $requests[5].ContentType | Should -BeExactly 'application/json'
     $requests[5].OutputType | Should -BeExactly 'PSObject'
     Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 0 -Exactly
+  }
+
+  It 'preserves wire timestamps through the verified SDK session when requested' {
+    Assert-GraphAccess @connectionParameters
+    $global:MaesterSetupSessionTestState.Requests.Clear()
+    $response = Invoke-GraphRestRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/applications/example' -PreserveDateStrings
+    $response.startDateTime | Should -BeOfType [string]
+    $response.startDateTime | Should -BeExactly '2026-01-01T00:00:00.1234567+05:45'
+    $requests = @($global:MaesterSetupSessionTestState.Requests)
+    ($requests.Source -join ',') | Should -BeExactly 'Coordinator,Helper'
+    $requests[1].OutputType | Should -Be 'Json'
   }
 
   It 'rejects unsafe Graph URI <uri> before revalidation or transport' -ForEach @(
