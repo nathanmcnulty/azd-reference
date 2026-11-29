@@ -47,7 +47,13 @@ function global:azd {
         if ($Arguments -contains '--environment') {
             if ((Get-SecurityOperatorArgument $Arguments '--environment') -ne 'approved-environment') { throw 'Unapproved azd environment read.' }
         } elseif ($f.SelectedEnvironment -ne 'approved-environment') { throw 'Implicit changed azd environment read.' }
-        return ($f.Environment | ConvertTo-Json)
+        $snapshot = $f.Environment.Clone()
+        if ($f.UnexpectedConfig -and $f.Writes -contains $f.UnexpectedConfig.AfterWrite) {
+            foreach ($key in $f.UnexpectedConfig.Values.Keys) {
+                $snapshot[$key] = $f.UnexpectedConfig.Values[$key]
+            }
+        }
+        return ($snapshot | ConvertTo-Json)
     }
     if ((Get-SecurityOperatorArgument $Arguments '--environment') -ne 'approved-environment') { throw 'Unapproved azd mutation target.' }
     if ($Arguments[0] -eq 'env' -and $Arguments[1] -eq 'set') {
@@ -57,6 +63,8 @@ function global:azd {
     }
     if ($Arguments[0] -eq 'provision' -and $Arguments -contains '--no-prompt') {
         $f.ProvisionedHash=$f.Environment.SECURITY_BUNDLE_SHA256
+        $f.ProvisionedBlob=$f.Environment.SECURITY_BUNDLE_BLOB
+        $f.ProvisionedSchedule=$f.Environment.SECURITY_SCHEDULE_ENABLED
         Add-SecurityOperatorEvent Provision -Write
         return
     }

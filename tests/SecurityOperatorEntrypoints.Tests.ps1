@@ -85,6 +85,45 @@ Describe 'Actual security operator entrypoint Azure boundaries' {
         $f.Writes | Should -Not -Contain 'EnvSet:SECURITY_DEPLOYED_COMPUTE_MODE'
         $receipt.Count | Should -Be 0
     }
+    It 'stops deployment on unexpected <Field> after <AfterWrite>' -ForEach @(
+        @{Field='schedule';AfterWrite='EnvSet:SECURITY_BUNDLE_BLOB';Values=@{SECURITY_SCHEDULE_ENABLED='true'}}
+        @{Field='hash';AfterWrite='EnvSet:SECURITY_BUNDLE_BLOB';Values=@{SECURITY_BUNDLE_SHA256=('a' * 64)}}
+        @{Field='schedule';AfterWrite='EnvSet:SECURITY_BUNDLE_SHA256';Values=@{SECURITY_SCHEDULE_ENABLED='true'}}
+        @{Field='blob';AfterWrite='EnvSet:SECURITY_BUNDLE_SHA256';Values=@{SECURITY_BUNDLE_BLOB='unexpected.zip'}}
+        @{Field='hash';AfterWrite='EnvSet:SECURITY_BUNDLE_SHA256';Values=@{SECURITY_BUNDLE_SHA256=$null}}
+        @{Field='bundle pair';AfterWrite='EnvSet:SECURITY_BUNDLE_SHA256';Values=@{SECURITY_BUNDLE_BLOB=(('a' * 64) + '.zip');SECURITY_BUNDLE_SHA256=('a' * 64)}}
+    ) {
+        $f=$global:SecurityOperator
+        $f.UnexpectedConfig=@{AfterWrite=$AfterWrite;Values=$Values}
+        $receipt=[Collections.Generic.List[object]]::new()
+        { Invoke-SecurityOperatorEntry Deploy | ForEach-Object { $receipt.Add($_) } } | Should -Throw '*captured azd*changed*'
+        $f.Writes[-1] | Should -Be $AfterWrite
+        $f.Writes | Should -Not -Contain 'Provision'
+        $f.Writes | Should -Not -Contain 'EnvSet:SECURITY_DEPLOYED_COMPUTE_MODE'
+        $receipt.Count | Should -Be 0
+    }
+    It 'requires a valid captured schedule flag before scheduled deployment' {
+        $f=$global:SecurityOperator
+        $f.Environment.Remove('SECURITY_SCHEDULE_ENABLED')
+        { Invoke-SecurityOperatorEntry Deploy } | Should -Throw '*SECURITY_SCHEDULE_ENABLED*'
+        $f.Writes.Count | Should -Be 0
+        $f.Events | Should -Not -Contain 'Package'
+    }
+    It 'provisions <Mode> with the published pair and the captured <Schedule> flag' -ForEach @(
+        @{Mode='automation';Schedule='false'}
+        @{Mode='logic-app';Schedule='true'}
+    ) {
+        $f=$global:SecurityOperator
+        $f.Environment.SECURITY_COMPUTE_MODE=$Mode
+        $f.Environment.SECURITY_SCHEDULE_ENABLED=$Schedule
+        $result=Invoke-SecurityOperatorEntry Deploy
+        $f.ProvisionedSchedule | Should -BeExactly $Schedule
+        $f.ProvisionedBlob | Should -BeExactly $result.bundleBlob
+        $f.ProvisionedHash | Should -BeExactly $result.bundleSha256
+        $provisionIndex=$f.Native.IndexOf('azd provision --no-prompt --environment approved-environment')
+        $provisionIndex | Should -BeGreaterThan 0
+        $f.Native[$provisionIndex-1] | Should -BeExactly 'azd env get-values --environment approved-environment --output json'
+    }
     It 'keeps azd writes bound to the captured environment after the global selection changes' {
         $f=$global:SecurityOperator;$f.ChangeSelectedOnPackage=$true
         $result=Invoke-SecurityOperatorEntry Deploy
