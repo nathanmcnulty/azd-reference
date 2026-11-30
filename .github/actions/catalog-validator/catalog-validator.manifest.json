@@ -5,5 +5,5 @@
   "schemaSha256": "15c2a3d0003e80f54f5421b3b02ffa0834f5398d73defae4c89ea8fe1c200830",
   "validatorVersion": "1.0.0",
   "validatorPath": "dist/index.js",
-  "validatorSha256": "43682e6cfcd50a6bd83d2a795b023fc36d6ca2271a92cc2e8e1d37086d1161f8"
+  "validatorSha256": "bf2bca06e3c7b507dc5bdbd4a0650cb562c866736466bb5134d22657241a0f73"
 }
