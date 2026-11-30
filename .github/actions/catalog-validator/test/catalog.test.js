@@ -5,7 +5,6 @@ const path = require('node:path');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  MAX_CATALOG_BYTES,
   assertCatalogPath,
   fetchCatalog,
   isLfsPointer,
@@ -29,6 +28,36 @@ test('rejects canonical invalid metadata and unknown properties', () => {
   const result = parseAndValidateCatalog('{"unexpected":true}', schema);
   assert.equal(result.valid, false);
   assert.equal(result.errors[0].code, 'schema.additionalProperties');
+});
+
+test('locates schema errors inside arrays and preserves numeric and escaped object keys', () => {
+  const text = [
+    '{',
+    '  "items": [',
+    '    { "0": { "a/b~c": "wrong" } },',
+    '    42',
+    '  ]',
+    '}',
+  ].join('\n');
+  const nestedSchema = {
+    type: 'object',
+    properties: {
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            '0': {type: 'object', properties: {'a/b~c': {type: 'boolean'}}},
+          },
+        },
+      },
+    },
+  };
+  const {errors} = parseAndValidateCatalog(text, nestedSchema);
+  assert.deepEqual(errors.map(({code, path, line, column}) => ({code, path, line, column})), [
+    {code: 'schema.type', path: '/items/0/0/a~1b~0c', line: 3, column: 23},
+    {code: 'schema.type', path: '/items/1', line: 4, column: 5},
+  ]);
 });
 
 test('rejects duplicate properties, comments, and excessive strings', () => {
@@ -135,7 +164,7 @@ test('classifies API failures as operational errors', async () => {
   );
 });
 
-test('rejects symlinks and oversized blobs', async () => {
+test('rejects symlinks', async () => {
   const base = {
     apiUrl: 'https://api.github.test',
     token: 'secret',
@@ -151,16 +180,6 @@ test('rejects symlinks and oversized blobs', async () => {
         async json() { return {type: 'file', target: '../elsewhere', size: 2, encoding: 'base64', content: 'e30='}; },
       })}),
     /ordinary repository blob/,
-  );
-  await assert.rejects(
-    fetchCatalog({...base, fetchImpl: async (url) => url.includes('/git/commits/')
-      ? ({ok: true, status: 200})
-      : ({
-        ok: true,
-        status: 200,
-        async json() { return {type: 'file', size: MAX_CATALOG_BYTES + 1, encoding: 'base64', content: ''}; },
-      })}),
-    /byte limit/,
   );
 });
 

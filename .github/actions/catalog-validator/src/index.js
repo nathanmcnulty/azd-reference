@@ -152,6 +152,9 @@ async function run() {
         notices: [],
       };
     }
+    else if (catalog.issue) {
+      validation = {valid: false, errors: [catalog.issue], notices: []};
+    }
     else {
       validation = parseAndValidateCatalog(catalog.text, readJson(schemaPath));
     }
