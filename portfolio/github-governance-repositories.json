@@ -9,7 +9,7 @@
     "enforcementMode": "non-required",
     "workflow": "nathanmcnulty/azd-reference/.github/workflows/catalog-metadata.yml",
     "callerPath": ".github/workflows/catalog-metadata.yml",
-    "desiredWorkflowRevision": "0b79d2e1e1c920a13cede11d42c72b799cc2310c",
+    "desiredWorkflowRevision": "9b80fdb02f7e79720da0f639e9846ca95fac5a38",
     "requiredStatusCheck": {
       "context": "azd catalog metadata / azd catalog metadata",
       "integrationId": 15368
