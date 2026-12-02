@@ -77,10 +77,9 @@ ruleset contract. Investigate inaccessible reads before calling them drift.
    fast-forward fails or there are local commits to preserve.
 4. Re-run the baseline and governance checks with fresh evidence. Verify
    successful CI at the exact revision before proposing a change to required
-   checks. The known GitHub-hosted Actions account billing blocker can
-   prevent jobs from starting on affected runs. Record an observed startup
-   or billing annotation separately from test failures. Use local validation
-   meanwhile and leave billing resolution to the account owner.
+   checks. If GitHub reports a billing or spending-limit startup refusal,
+   record the job annotation separately from test failures. Use local
+   validation meanwhile and leave billing resolution to the account owner.
 
 ## Priorities from the 2026-12-02 read
 
@@ -111,6 +110,11 @@ locally, but those caches differed from GitHub.
    recorded 20 passes and two private public-security deferrals under the
    WIP audit policy.
 
+On 2026-12-02, GitHub annotated two hosted jobs as unable to start because
+of failed account payments or a spending limit.
+[Auth Notifications PR #36, job 143353767713](https://github.com/nathanmcnulty/azd-auth-notifications/actions/runs/46848601861/job/143353767713)
+and [Website PR #115, job 143353842874](https://github.com/nathanmcnulty/azd-website/actions/runs/46848710110/job/143353842874).
+
 The latest scheduled Reference governance run started, then failed at token
 minting with an empty client ID. It produced no governance report. Review
 availability of the existing audit App variable in that workflow context
@@ -118,7 +122,7 @@ with the owner before relying on scheduled output.
 [Reference governance run](https://github.com/nathanmcnulty/azd-reference/actions/runs/46439734829)
 
 Santa's Linux validation for PR #318 reached offline artifact tests and
-failed the resume namespace fixture. Triage that failure on its own PR.
+timed out in the resume namespace fixture. Triage that failure on its own PR.
 The successful Windows job and the Linux test output establish that this
 run started on hosted runners.
 [Santa validation run](https://github.com/nathanmcnulty/azd-santa/actions/runs/46848730914)

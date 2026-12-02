@@ -67,6 +67,92 @@ Describe 'Repository health evidence' {
         $website.committedBaseline | Should -Be 'outside-governance-registry'
     }
 
+    It 'ignores an alternate index without changing the parent environment or either index' {
+        $alternateIndex = Join-Path $TestDrive 'alternate.index'
+        $untracked = Join-Path $checkout 'LICENSE'
+        $originalIndex = $env:GIT_INDEX_FILE
+        try {
+            $env:GIT_INDEX_FILE = $alternateIndex
+            Invoke-FixtureGit $checkout @('add', '--', 'LICENSE')
+            Remove-Item -LiteralPath $untracked
+            Invoke-FixtureGit $checkout @('status', '--porcelain=v1') | Should -Contain 'AD LICENSE'
+            $alternateHash = (Get-FileHash -LiteralPath $alternateIndex).Hash
+            $alternateWriteTime = (Get-Item -LiteralPath $alternateIndex).LastWriteTimeUtc
+
+            $isolated = & $tool -PortfolioRoot $root | Where-Object repository -eq $row.repository
+            $isolated.worktree | Should -Be 'clean'
+            $env:GIT_INDEX_FILE | Should -BeExactly $alternateIndex
+            (Get-FileHash -LiteralPath $alternateIndex).Hash | Should -Be $alternateHash
+            (Get-Item -LiteralPath $alternateIndex).LastWriteTimeUtc | Should -Be $alternateWriteTime
+            (Get-FileHash -LiteralPath $index).Hash | Should -Be $indexHashBefore
+            (Get-Item -LiteralPath $index).LastWriteTimeUtc | Should -Be $indexWriteTimeBefore
+        }
+        finally {
+            $env:GIT_INDEX_FILE = $originalIndex
+            Set-Content -LiteralPath $untracked -Value 'untracked'
+        }
+    }
+
+    It 'ignores repository selection overrides without changing the parent environment' {
+        $originalGitDir = $env:GIT_DIR
+        $originalCommonDir = $env:GIT_COMMON_DIR
+        $originalWorkTree = $env:GIT_WORK_TREE
+        $otherGitDir = Join-Path $wrongOrigin '.git'
+        try {
+            $env:GIT_DIR = $otherGitDir
+            $env:GIT_COMMON_DIR = $otherGitDir
+            $env:GIT_WORK_TREE = $wrongOrigin
+            $isolated = & $tool -PortfolioRoot $root | Where-Object repository -eq $row.repository
+            $isolated.checkoutState | Should -Be 'observed'
+            $isolated.head | Should -BeExactly $row.head
+            $isolated.cachedTip | Should -BeExactly $row.cachedTip
+            $isolated.worktree | Should -Be 'dirty'
+            $env:GIT_DIR | Should -BeExactly $otherGitDir
+            $env:GIT_COMMON_DIR | Should -BeExactly $otherGitDir
+            $env:GIT_WORK_TREE | Should -BeExactly $wrongOrigin
+        }
+        finally {
+            $env:GIT_DIR = $originalGitDir
+            $env:GIT_COMMON_DIR = $originalCommonDir
+            $env:GIT_WORK_TREE = $originalWorkTree
+        }
+    }
+
+    It 'validates live ref output for <case>' -ForEach @(
+        @{ case = 'a single SHA'; lines = @('sha'); exitCode = 0; state = 'observed' }
+        @{ case = 'mixed output'; lines = @('diagnostic', 'sha'); exitCode = 0; state = 'unavailable' }
+        @{ case = 'empty output'; lines = @(); exitCode = 0; state = 'unavailable' }
+        @{ case = 'a SHA with a nonzero exit'; lines = @('sha'); exitCode = 1; state = 'unavailable' }
+    ) {
+        function gh {
+            $global:LASTEXITCODE = $exitCode
+            if ($state -eq 'unavailable') { Write-Error 'fixture gh stderr' -ErrorAction Continue }
+            foreach ($line in $lines) {
+                if ($line -eq 'sha') { $row.cachedTip }
+                else { $line }
+            }
+        }
+
+        $originalExitCode = $global:LASTEXITCODE
+        try {
+            $json = @(& $tool -PortfolioRoot $root -ReadLiveRefs -AsJson *>&1)
+            $json.Count | Should -Be 1
+            $live = $json[0] | ConvertFrom-Json | Where-Object repository -eq $row.repository
+            $live.liveRefState | Should -BeExactly $state
+            if ($state -eq 'observed') {
+                $live.liveTip | Should -BeExactly $row.cachedTip
+                $live.cachedTipMatchesLive | Should -BeTrue
+            }
+            else {
+                ($null -eq $live.liveTip) | Should -BeTrue
+                ($null -eq $live.cachedTipMatchesLive) | Should -BeTrue
+            }
+        }
+        finally {
+            $global:LASTEXITCODE = $originalExitCode
+        }
+    }
+
     It 'leaves status unavailable when an executable clean filter is configured' {
         Invoke-FixtureGit $checkout @('config', 'filter.fixture.clean', 'fixture-filter-must-not-run')
         $filtered = & $tool -PortfolioRoot $root | Where-Object repository -eq $row.repository

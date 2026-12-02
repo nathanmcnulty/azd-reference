@@ -8,13 +8,48 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
+$gitPath = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 function Invoke-LocalGit {
-    param([string] $Checkout, [string[]] $Arguments)
+    param([string] $Checkout, [string[]] $Arguments, [ref] $ExitCode)
 
     # Suppress index refresh writes, filesystem monitor hooks and promisor fetches.
-    $lines = @(& git --no-optional-locks --no-lazy-fetch --literal-pathspecs -c core.fsmonitor=false -C $Checkout @Arguments 2>$null)
-    if ($LASTEXITCODE -eq 0) { $lines }
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new($gitPath)
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    foreach ($argument in @('--no-optional-locks', '--no-lazy-fetch', '--literal-pathspecs', '-c', 'core.fsmonitor=false', '-C', $Checkout) + $Arguments) {
+        $startInfo.ArgumentList.Add($argument)
+    }
+
+    # Clear repository-local overrides (git rev-parse --local-env-vars) and
+    # discovery and namespace overrides from the child process only.
+    foreach ($key in @(
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',
+        'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR', 'GIT_WORK_TREE',
+        'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE',
+        'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE', 'GIT_PREFIX',
+        'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
+        'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM'
+    )) {
+        [void] $startInfo.Environment.Remove($key)
+    }
+
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $output = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        $stderr.GetAwaiter().GetResult() | Out-Null
+        if ($ExitCode) { $ExitCode.Value = $process.ExitCode }
+        if ($process.ExitCode -eq 0 -and $output.Length) {
+            $reader = [IO.StringReader]::new($output)
+            while ($null -ne ($line = $reader.ReadLine())) { $line }
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
 }
 
 $root = Get-Item -LiteralPath $PortfolioRoot
@@ -87,11 +122,12 @@ $results = @(
                     $row.head = Invoke-LocalGit $checkout.FullName @('rev-parse', '--verify', 'HEAD^{commit}')
                     $row.branch = Invoke-LocalGit $checkout.FullName @('symbolic-ref', '--quiet', '--short', 'HEAD')
                     # Git status can run configured clean filters while comparing files.
-                    $filters = @(Invoke-LocalGit $checkout.FullName @('config', '--name-only', '--get-regexp', '^filter\..*\.(clean|process)$'))
+                    $gitExitCode = $null
+                    $filters = @(Invoke-LocalGit $checkout.FullName @('config', '--name-only', '--get-regexp', '^filter\..*\.(clean|process)$') ([ref] $gitExitCode))
                     if ($filters.Count) { $row.worktree = 'external-filter-configured' }
-                    elseif ($LASTEXITCODE -eq 1) {
-                        $status = @(Invoke-LocalGit $checkout.FullName @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=dirty'))
-                        if ($LASTEXITCODE -eq 0) {
+                    elseif ($gitExitCode -eq 1) {
+                        $status = @(Invoke-LocalGit $checkout.FullName @('status', '--porcelain=v1', '--untracked-files=normal', '--ignore-submodules=dirty') ([ref] $gitExitCode))
+                        if ($gitExitCode -eq 0) {
                             $row.worktree = if ($status.Count) { 'dirty' } else { 'clean' }
                         }
                     }
@@ -107,8 +143,8 @@ $results = @(
                         }
                     }
                     if ($row.head -and $requiredPaths.Count) {
-                        $paths = @(Invoke-LocalGit $checkout.FullName (@('ls-tree', '-r', $row.head, '--') + $requiredPaths))
-                        if ($LASTEXITCODE -eq 0) {
+                        $paths = @(Invoke-LocalGit $checkout.FullName (@('ls-tree', '-r', $row.head, '--') + $requiredPaths) ([ref] $gitExitCode))
+                        if ($gitExitCode -eq 0) {
                             $regularFiles = @($paths | Where-Object { $_ -match '^100(644|755) blob ' } |
                                 ForEach-Object { ($_ -split "`t", 2)[1] })
                             $row.missingCommittedPaths = @($requiredPaths | Where-Object { $_ -cnotin $regularFiles })
@@ -121,8 +157,9 @@ $results = @(
         if ($ReadLiveRefs) {
             $row.liveRefState = 'unavailable'
             $encodedBranch = [uri]::EscapeDataString($expectedBranch)
-            $tip = & gh api --hostname github.com --method GET "repos/$slug/git/ref/heads/$encodedBranch" --jq '.object.sha' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $tip -cmatch '^[0-9a-f]{40}$') {
+            $tipLines = @(& gh api --hostname github.com --method GET "repos/$slug/git/ref/heads/$encodedBranch" --jq '.object.sha' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $tipLines.Count -eq 1 -and $tipLines[0] -cmatch '\A[0-9a-f]{40}\z') {
+                $tip = $tipLines[0]
                 $row.liveRefState = 'observed'
                 $row.liveTip = $tip
                 if ($row.cachedTip) { $row.cachedTipMatchesLive = $row.cachedTip -ceq $tip }
