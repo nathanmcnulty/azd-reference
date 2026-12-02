@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Deployment effect warning pilot record",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "source",
+    "phase",
+    "basis",
+    "targetState",
+    "effects"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "commit",
+            "directory"
+          ],
+          "properties": {
+            "repository": {
+              "const": "nathanmcnulty/azd-device-cleanup"
+            },
+            "commit": {
+              "const": "7f34b49503c287b9ef9fa0490d67b97b745beb92"
+            },
+            "directory": {
+              "const": "."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "repository",
+            "commit",
+            "directory"
+          ],
+          "properties": {
+            "repository": {
+              "const": "nathanmcnulty/azd-pim"
+            },
+            "commit": {
+              "const": "48bdbadb6a02c06fb4144e616ed9562b905b36ec"
+            },
+            "directory": {
+              "const": "."
+            }
+          }
+        }
+      ]
+    },
+    "phase": {
+      "enum": [
+        "firstRun",
+        "rerun",
+        "teardown"
+      ]
+    },
+    "basis": {
+      "const": "pinnedSource"
+    },
+    "targetState": {
+      "const": "unknown"
+    },
+    "effects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "disposition",
+          "evidence"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "device-fresh",
+              "device-resources",
+              "device-linked",
+              "device-partial",
+              "device-arm-down",
+              "device-retained",
+              "pim-plan",
+              "pim-enforce",
+              "pim-rerun",
+              "pim-owned",
+              "pim-adopted",
+              "pim-retained",
+              "pim-azure-down"
+            ]
+          },
+          "disposition": {
+            "enum": [
+              "owned",
+              "adopted",
+              "retained",
+              "unknown",
+              "notApplicable"
+            ]
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "azure.yaml",
+                "docs/operations.md",
+                "infra/main.bicep",
+                "scripts/AzdPim.Graph.psm1",
+                "scripts/DeploymentIntent.ps1",
+                "scripts/Post-Provision.ps1",
+                "scripts/Pre-Down.ps1",
+                "scripts/postprovision.ps1"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
