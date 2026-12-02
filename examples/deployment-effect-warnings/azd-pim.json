@@ -48,6 +48,13 @@
           "scripts/AzdPim.Graph.psm1",
           "scripts/Post-Provision.ps1"
         ]
+      },
+      {
+        "code": "pim-rerun-apply",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/Post-Provision.ps1#L85-L100"
+        ]
       }
     ]
   },
@@ -81,6 +88,14 @@
         "disposition": "retained",
         "evidence": [
           "scripts/Pre-Down.ps1"
+        ]
+      },
+      {
+        "code": "pim-session-revocation-retained",
+        "disposition": "retained",
+        "evidence": [
+          "README.md#L54",
+          "scripts/Pre-Down.ps1#L33-L58"
         ]
       },
       {

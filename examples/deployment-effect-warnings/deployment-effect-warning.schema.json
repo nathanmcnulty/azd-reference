@@ -91,15 +91,18 @@
               "device-fresh",
               "device-resources",
               "device-linked",
+              "device-linked-writes",
               "device-partial",
               "device-arm-down",
               "device-retained",
               "pim-plan",
               "pim-enforce",
               "pim-rerun",
+              "pim-rerun-apply",
               "pim-owned",
               "pim-adopted",
               "pim-retained",
+              "pim-session-revocation-retained",
               "pim-azure-down"
             ]
           },
@@ -119,14 +122,19 @@
             "uniqueItems": true,
             "items": {
               "enum": [
+                "README.md#L54",
                 "azure.yaml",
                 "docs/operations.md",
                 "infra/main.bicep",
                 "scripts/AzdPim.Graph.psm1",
                 "scripts/DeploymentIntent.ps1",
                 "scripts/Post-Provision.ps1",
+                "scripts/Post-Provision.ps1#L85-L100",
                 "scripts/Pre-Down.ps1",
-                "scripts/postprovision.ps1"
+                "scripts/Pre-Down.ps1#L33-L58",
+                "scripts/postprovision.ps1",
+                "scripts/postprovision.ps1#L405-L419",
+                "scripts/postprovision.ps1#L467-L489"
               ]
             }
           }

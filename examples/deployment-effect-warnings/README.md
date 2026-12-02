@@ -25,7 +25,8 @@ outside this mapping.
 | GUI discovery | [GUI PR #233](https://github.com/nathanmcnulty/azd-gui/pull/233), head `2e4fff5e5173cc7c1a4a4c68e891fbe913d608b9` | The discovery view describes pinned source and declared routing. The native selected-role PIM workflow has its own source, plan, approval and recovery boundaries. |
 
 Reference authored these examples by inspecting the pinned source. Each effect
-cites files relative to that exact repository root. The template code retains
+cites files relative to that exact repository root, with line anchors for
+the effects below. The template code retains
 authority over runtime effects and each producer retains authority over its
 native preview, plan or state. Schema validity establishes the record shape.
 It supplies no proof of publisher identity, matching checkout bytes, live
@@ -34,6 +35,26 @@ driven by the template's saved evidence. `retained` describes the cited
 lifecycle branch. `unknown` means the relevant state or scope requires
 producer evidence. `notApplicable` is used where the effect describes an
 operation or deployment mode without an ownership assertion.
+
+## Standalone rerun and teardown findings
+
+- Generic PIM reruns in enforced mode can invoke Apply and mutate tenant
+  policy. The hook exits early in plan mode and reaches
+  `Invoke-AzdPimApply` with existing state in enforced mode.
+  [Pinned postprovision hook](https://github.com/nathanmcnulty/azd-pim/blob/48bdbadb6a02c06fb4144e616ed9562b905b36ec/scripts/Post-Provision.ps1#L85-L100)
+- Verified linked Device Cleanup reruns can restore missing vault RBAC or
+  Graph app-role grants and republish the runbook. The hook checks the
+  link and cadence, then publishes if generated content differs from the
+  published copy or a draft exists.
+  [Pinned grant reconciliation](https://github.com/nathanmcnulty/azd-device-cleanup/blob/7f34b49503c287b9ef9fa0490d67b97b745beb92/scripts/postprovision.ps1#L405-L419),
+  [pinned publication branch](https://github.com/nathanmcnulty/azd-device-cleanup/blob/7f34b49503c287b9ef9fa0490d67b97b745beb92/scripts/postprovision.ps1#L467-L489)
+- If previously configured, PIM tenant cleanup leaves the session-revocation
+  app registration and service principal, Graph permissions, custom
+  extensions, and custom-extension role links in place. Their existence is
+  unknown. The teardown hook deletes solution-created Conditional Access
+  policies and restores recorded properties of adopted policies.
+  [Pinned cleanup documentation](https://github.com/nathanmcnulty/azd-pim/blob/48bdbadb6a02c06fb4144e616ed9562b905b36ec/README.md#L54),
+  [pinned teardown hook](https://github.com/nathanmcnulty/azd-pim/blob/48bdbadb6a02c06fb4144e616ed9562b905b36ec/scripts/Pre-Down.ps1#L33-L58)
 
 ## Why a small projection
 
@@ -46,7 +67,7 @@ outcomes, target IDs, configuration, approval data or ownership ledger. It
 leaves the existing receipt and validation schemas intact.
 
 Version 1.0 is confined to these two pins and the bundled fixtures. The closed
-schema allows only registered effect codes, dispositions and evidence paths.
+schema allows only registered effect codes, dispositions and evidence references.
 Text is rendered from reviewed messages and shares the JSON's phase, source,
 dispositions and evidence. Only the bundled mappings are trusted inputs.
 Schema validation alone cannot establish that a code, disposition or file

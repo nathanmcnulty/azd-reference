@@ -48,6 +48,14 @@
         ]
       },
       {
+        "code": "device-linked-writes",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/postprovision.ps1#L405-L419",
+          "scripts/postprovision.ps1#L467-L489"
+        ]
+      },
+      {
         "code": "device-partial",
         "disposition": "unknown",
         "evidence": [
