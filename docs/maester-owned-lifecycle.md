@@ -1,6 +1,6 @@
 # Maester ownership-aware lifecycle
 
-Hooks **4.0.2** retains the reviewed 2.1.0 Process-scoped consent contract, exact federated target checks and lossless credential timestamps. This is a breaking cleanup migration. Automatic cleanup requires exact ownership receipts. The four standalone consumers need a separate adoption that updates their preup, preprovision, setup, predown and postdown callers along with the canonical files and component locks.
+Hooks **4.0.3** retains the reviewed 2.1.0 Process-scoped consent contract, exact federated target checks and lossless credential timestamps. This is a breaking cleanup migration. Automatic cleanup requires exact ownership receipts. The four standalone consumers need a separate adoption that updates their preup, preprovision, setup, predown and postdown callers along with the canonical files and component locks.
 
 ## What `azd down` owns
 

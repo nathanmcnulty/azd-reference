@@ -400,3 +400,167 @@ Describe 'Infrastructure selected-environment working directory' {
     }
   }
 }
+
+Describe 'Infrastructure ownership Ordinal azd environment identity' {
+  BeforeEach {
+    $script:ordRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item (Join-Path $ordRoot 'infra') -ItemType Directory -Force | Out-Null
+    Set-Content (Join-Path $ordRoot 'infra/main.bicep') "targetScope = 'resourceGroup'"
+    $script:ordSub = '11111111-1111-4111-8111-111111111111'
+    $script:ordTenant = '22222222-2222-4222-8222-222222222222'
+    $script:ordEnv = 'lab'
+    $script:ordGroup = 'rg-lab'
+    $script:ordGroupId = "/subscriptions/$ordSub/resourceGroups/$ordGroup"
+    $script:ordResourceId = "$ordGroupId/providers/Microsoft.Storage/storageAccounts/stlab"
+    $script:ordReceiptPath = Join-Path $ordRoot ".azure/$ordEnv/maester-infrastructure-ownership.json"
+    $script:ordParams = @{
+      ProjectRoot       = $ordRoot
+      EnvironmentName   = $ordEnv
+      SolutionName      = 'container-app-job'
+      SubscriptionId    = $ordSub
+      TenantId          = $ordTenant
+      ResourceGroupName = $ordGroup
+    }
+
+    $script:savedOrdEnv = @{}
+    foreach ($name in @('AZURE_ENV_NAME', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP', 'AZURE_LOCATION')) {
+      $savedOrdEnv[$name] = [Environment]::GetEnvironmentVariable($name)
+      [Environment]::SetEnvironmentVariable($name, $null)
+    }
+    $script:savedOrdAzd = (Get-Command azd -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+
+    $global:OrdinalOwnershipState = @{
+      NamedEnv = $ordEnv
+      Sub      = $ordSub
+      Tenant   = $ordTenant
+      Group    = $ordGroup
+      Location = 'eastus2'
+      ArmCalls = 0
+    }
+    function global:azd {
+      $a = @($args); $s = $global:OrdinalOwnershipState; $global:LASTEXITCODE = 0
+      if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+        return (@{
+          AZURE_ENV_NAME        = $s.NamedEnv
+          AZURE_SUBSCRIPTION_ID = $s.Sub
+          AZURE_TENANT_ID       = $s.Tenant
+          AZURE_RESOURCE_GROUP  = $s.Group
+          AZURE_LOCATION        = $s.Location
+        } | ConvertTo-Json -Compress)
+      }
+      if ($a[0] -eq 'env' -and $a[1] -eq 'set') { return }
+      throw "Unexpected azd command: $($a -join ' ')"
+    }
+
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-InfrastructureOwnership {}
+    Mock Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership {
+      $global:OrdinalOwnershipState.ArmCalls++
+      return @{ StatusCode = 404; Value = $null }
+    }
+
+    function New-ReadyReceiptFile {
+      param(
+        [string]$BindingEnvironmentName = $ordEnv,
+        [string]$BindingResourceGroupId = $ordGroupId
+      )
+      [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($ordReceiptPath)) | Out-Null
+      $sourceHash = InModuleScope Maester-InfrastructureOwnership -Parameters @{ Root = $ordRoot } {
+        param($Root)
+        Get-MaesterInfrastructureSourceHash $Root
+      }
+      $receipt = [ordered]@{
+        schemaVersion        = 1
+        binding              = [ordered]@{
+          environmentName = $BindingEnvironmentName
+          solutionName    = 'container-app-job'
+          tenantId        = $ordTenant
+          subscriptionId  = $ordSub
+          resourceGroupId = $BindingResourceGroupId
+        }
+        state                = 'Ready'
+        ownershipId          = '33333333-3333-4333-8333-333333333333'
+        sourceHash           = $sourceHash
+        preexistenceStatus   = 404
+        createStatus         = 201
+        createdAt            = '2026-12-07T00:00:00.0000000+00:00'
+        resourceIds          = @($ordResourceId)
+        lockIds              = @()
+        lockStates           = @{}
+        externalSetupStarted = $false
+      }
+      [IO.File]::WriteAllText($ordReceiptPath, ($receipt | ConvertTo-Json -Depth 12))
+    }
+  }
+
+  AfterEach {
+    foreach ($name in $savedOrdEnv.Keys) { [Environment]::SetEnvironmentVariable($name, $savedOrdEnv[$name]) }
+    Remove-Item function:global:azd -ErrorAction SilentlyContinue
+    if ($savedOrdAzd) { Set-Item function:global:azd $savedOrdAzd }
+    Remove-Variable OrdinalOwnershipState -Scope Global -ErrorAction SilentlyContinue
+  }
+
+  It 'rejects <Case> named azd environment before receipt write or ARM calls in Initialize-MaesterInfrastructureOwnership' -ForEach @(
+    @{ Case = 'soft-hyphen'; ReturnedEnv = "l$([char]0x00AD)ab" }
+    @{ Case = 'case-mismatch'; ReturnedEnv = 'Lab' }
+  ) {
+    $global:OrdinalOwnershipState.NamedEnv = $ReturnedEnv
+    { Initialize-MaesterInfrastructureOwnership @ordParams } | Should -Throw '*selected azd environment identity does not match*'
+    Test-Path -LiteralPath $ordReceiptPath | Should -BeFalse
+    $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
+  }
+
+  It 'rejects <Case> ambient AZURE_ENV_NAME before receipt write in Initialize-MaesterInfrastructureOwnership and Register-MaesterExternalSetupStarted' -ForEach @(
+    @{ Case = 'soft-hyphen'; AmbientEnv = "l$([char]0x00AD)ab" }
+    @{ Case = 'case-mismatch'; AmbientEnv = 'Lab' }
+  ) {
+    [Environment]::SetEnvironmentVariable('AZURE_ENV_NAME', $AmbientEnv)
+    { Initialize-MaesterInfrastructureOwnership @ordParams } | Should -Throw '*process AZURE_ENV_NAME differs*'
+    Test-Path -LiteralPath $ordReceiptPath | Should -BeFalse
+    $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
+
+    New-ReadyReceiptFile
+    $beforeHash = (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash
+    { Register-MaesterExternalSetupStarted @ordParams } | Should -Throw '*process AZURE_ENV_NAME differs*'
+    (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash | Should -BeExactly $beforeHash
+    (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeFalse
+  }
+
+  It 'rejects <Case> receipt binding.environmentName before receipt write in Initialize-MaesterInfrastructureOwnership and Register-MaesterExternalSetupStarted' -ForEach @(
+    @{ Case = 'soft-hyphen'; ReceiptEnv = "l$([char]0x00AD)ab" }
+    @{ Case = 'case-mismatch'; ReceiptEnv = 'Lab' }
+  ) {
+    New-ReadyReceiptFile -BindingEnvironmentName $ReceiptEnv
+    $beforeHash = (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash
+
+    { Initialize-MaesterInfrastructureOwnership @ordParams } | Should -Throw '*receipt target binding differs*'
+    (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash | Should -BeExactly $beforeHash
+    $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
+
+    { Register-MaesterExternalSetupStarted @ordParams } | Should -Throw '*receipt target binding differs*'
+    (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash | Should -BeExactly $beforeHash
+    (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeFalse
+  }
+
+  It 'preserves case-insensitive ARM resourceGroupId matching when environmentName matches ordinally' {
+    $mixedGroupId = "/SUBSCRIPTIONS/$($ordSub.ToUpperInvariant())/RESOURCEGROUPS/$($ordGroup.ToUpperInvariant())"
+    New-ReadyReceiptFile -BindingEnvironmentName $ordEnv -BindingResourceGroupId $mixedGroupId
+    Mock Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership {
+      return @{
+        StatusCode = 200
+        Value      = @{
+          id         = "/SUBSCRIPTIONS/$($global:OrdinalOwnershipState.Sub.ToUpperInvariant())/RESOURCEGROUPS/$($global:OrdinalOwnershipState.Group.ToUpperInvariant())"
+          tags       = @{ 'maester-ownership-id' = '33333333-3333-4333-8333-333333333333' }
+          properties = @{ provisioningState = 'Succeeded' }
+        }
+      }
+    }
+
+    $init = Initialize-MaesterInfrastructureOwnership @ordParams
+    $init.Owned | Should -BeTrue
+    $init.State | Should -BeExactly 'Ready'
+
+    $reg = Register-MaesterExternalSetupStarted @ordParams
+    $reg.ExternalSetupStarted | Should -BeTrue
+    (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeTrue
+  }
+}
