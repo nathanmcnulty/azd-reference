@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.0.3 - 2026-12-07
+
+- Use `[StringComparison]::Ordinal` for `azd` environment identity checks in `Maester-InfrastructureOwnership.psm1` (named `azd env get-values` read, process ambient `AZURE_ENV_NAME` check, and receipt `binding.environmentName` verification) to reject case-only and linguistic (soft-hyphen) mismatches before any receipt or ARM write, while preserving case-insensitive ARM resource ID handling.
+
 ## 4.0.2 - 2026-11-29
 
 - Require complete, typed, resource-bound pipeline permission inventories before deleting an owned Azure DevOps endpoint or repository.
