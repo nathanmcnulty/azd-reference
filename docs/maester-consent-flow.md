@@ -1,6 +1,6 @@
 # Maester 2.3.0 setup and permission reconciliation
 
-The source-only `maester-azd-hooks` **4.0.2** build retains the 2.1.0 consent contract and
+The source-only `maester-azd-hooks` **4.0.3** build retains the 2.1.0 consent contract and
 requires `graph-delegated-authentication` **1.1.0** beside it. Synchronize both
 components from one reviewed immutable Reference revision. No release, tenant
 consent, deployment, or existing-consumer adoption is implied by these sources.
@@ -207,4 +207,4 @@ the Maester source fork's newer development branch must not be downgraded.
 
 ## Ownership-aware lifecycle
 
-Hooks 4.0.2 includes durable per-write ownership and verified down hooks. See [the lifecycle contract](maester-owned-lifecycle.md) for fresh resource-group proof, exact lock approval, postdown cleanup, shared-object boundaries and the separately managed setup client.
+Hooks 4.0.3 includes durable per-write ownership and verified down hooks. See [the lifecycle contract](maester-owned-lifecycle.md) for fresh resource-group proof, exact lock approval, postdown cleanup, shared-object boundaries and the separately managed setup client.
