@@ -460,8 +460,8 @@ Describe 'Infrastructure ownership Ordinal azd environment identity' {
 
     function New-ReadyReceiptFile {
       param(
-        [string]$BindingEnvironmentName = $ordEnv,
-        [string]$BindingResourceGroupId = $ordGroupId
+        [AllowNull()][object]$BindingEnvironmentName = $ordEnv,
+        [AllowNull()][object]$BindingResourceGroupId = $ordGroupId
       )
       [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($ordReceiptPath)) | Out-Null
       $sourceHash = InModuleScope Maester-InfrastructureOwnership -Parameters @{ Root = $ordRoot } {
@@ -499,13 +499,23 @@ Describe 'Infrastructure ownership Ordinal azd environment identity' {
     Remove-Variable OrdinalOwnershipState -Scope Global -ErrorAction SilentlyContinue
   }
 
-  It 'rejects <Case> named azd environment before receipt write or ARM calls in Initialize-MaesterInfrastructureOwnership' -ForEach @(
+  It 'rejects <Case> named azd environment before receipt write or ARM calls in Initialize-MaesterInfrastructureOwnership and Register-MaesterExternalSetupStarted' -ForEach @(
     @{ Case = 'soft-hyphen'; ReturnedEnv = "l$([char]0x00AD)ab" }
     @{ Case = 'case-mismatch'; ReturnedEnv = 'Lab' }
+    @{ Case = 'one-element-array'; ReturnedEnv = @('lab') }
+    @{ Case = 'object'; ReturnedEnv = @{ value = 'lab' } }
+    @{ Case = 'null'; ReturnedEnv = $null }
   ) {
     $global:OrdinalOwnershipState.NamedEnv = $ReturnedEnv
     { Initialize-MaesterInfrastructureOwnership @ordParams } | Should -Throw '*selected azd environment identity does not match*'
     Test-Path -LiteralPath $ordReceiptPath | Should -BeFalse
+    $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
+
+    New-ReadyReceiptFile
+    $beforeHash = (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash
+    { Register-MaesterExternalSetupStarted @ordParams } | Should -Throw '*selected azd environment identity does not match*'
+    (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash | Should -BeExactly $beforeHash
+    (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeFalse
     $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
   }
 
@@ -525,11 +535,21 @@ Describe 'Infrastructure ownership Ordinal azd environment identity' {
     (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeFalse
   }
 
-  It 'rejects <Case> receipt binding.environmentName before receipt write in Initialize-MaesterInfrastructureOwnership and Register-MaesterExternalSetupStarted' -ForEach @(
-    @{ Case = 'soft-hyphen'; ReceiptEnv = "l$([char]0x00AD)ab" }
-    @{ Case = 'case-mismatch'; ReceiptEnv = 'Lab' }
+  It 'rejects <Case> receipt binding before receipt write in Initialize-MaesterInfrastructureOwnership and Register-MaesterExternalSetupStarted' -ForEach @(
+    @{ Case = 'soft-hyphen environmentName'; ReceiptEnv = "l$([char]0x00AD)ab"; ArrayGroupId = $false }
+    @{ Case = 'case-mismatch environmentName'; ReceiptEnv = 'Lab'; ArrayGroupId = $false }
+    @{ Case = 'one-element-array environmentName'; ReceiptEnv = @('lab'); ArrayGroupId = $false }
+    @{ Case = 'object environmentName'; ReceiptEnv = @{ value = 'lab' }; ArrayGroupId = $false }
+    @{ Case = 'null environmentName'; ReceiptEnv = $null; ArrayGroupId = $false }
+    @{ Case = 'one-element-array resourceGroupId'; ReceiptEnv = 'lab'; ArrayGroupId = $true }
   ) {
-    New-ReadyReceiptFile -BindingEnvironmentName $ReceiptEnv
+    if ($ArrayGroupId) {
+      New-ReadyReceiptFile -BindingEnvironmentName $ReceiptEnv -BindingResourceGroupId (,@($ordGroupId))
+      (Get-Content -LiteralPath $ordReceiptPath -Raw) | Should -Match '"resourceGroupId"\s*:\s*\['
+    }
+    else {
+      New-ReadyReceiptFile -BindingEnvironmentName $ReceiptEnv
+    }
     $beforeHash = (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash
 
     { Initialize-MaesterInfrastructureOwnership @ordParams } | Should -Throw '*receipt target binding differs*'
@@ -539,6 +559,7 @@ Describe 'Infrastructure ownership Ordinal azd environment identity' {
     { Register-MaesterExternalSetupStarted @ordParams } | Should -Throw '*receipt target binding differs*'
     (Get-FileHash -LiteralPath $ordReceiptPath -Algorithm SHA256).Hash | Should -BeExactly $beforeHash
     (Get-Content -LiteralPath $ordReceiptPath -Raw | ConvertFrom-Json).externalSetupStarted | Should -BeFalse
+    $global:OrdinalOwnershipState.ArmCalls | Should -Be 0
   }
 
   It 'preserves case-insensitive ARM resourceGroupId matching when environmentName matches ordinally' {

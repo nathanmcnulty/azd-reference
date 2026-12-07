@@ -48,8 +48,11 @@ function Get-MaesterInfrastructureEnvironment {
   finally { Pop-Location }
   if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace(($json -join ''))) { throw 'Could not read the explicitly selected azd environment.' }
   $values = ($json -join "`n") | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-  $namedEnv = if ($values -is [Collections.IDictionary] -and $values.Contains('AZURE_ENV_NAME')) { [string]$values['AZURE_ENV_NAME'] } else { '' }
-  if ($values -isnot [Collections.IDictionary] -or -not [string]::Equals($namedEnv, $EnvironmentName, [StringComparison]::Ordinal)) { throw 'The selected azd environment identity does not match.' }
+  if ($values -isnot [Collections.IDictionary] -or -not $values.Contains('AZURE_ENV_NAME') -or
+      $values['AZURE_ENV_NAME'] -isnot [string] -or
+      -not [string]::Equals($values['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal)) {
+    throw 'The selected azd environment identity does not match.'
+  }
   return $values
 }
 
@@ -139,7 +142,10 @@ function Assert-MaesterInfrastructureReceipt {
   Assert-MaesterInfrastructureFields $Receipt.binding @('environmentName', 'solutionName', 'tenantId', 'subscriptionId', 'resourceGroupId')
   foreach ($key in $Context.binding.Keys) {
     $comparison = if ($key -ceq 'environmentName') { [StringComparison]::Ordinal } else { [StringComparison]::OrdinalIgnoreCase }
-    if (-not [string]::Equals([string]$Receipt.binding[$key], [string]$Context.binding[$key], $comparison)) { throw 'Infrastructure receipt target binding differs from the selected environment.' }
+    if ($Receipt.binding[$key] -isnot [string] -or
+        -not [string]::Equals($Receipt.binding[$key], [string]$Context.binding[$key], $comparison)) {
+      throw 'Infrastructure receipt target binding differs from the selected environment.'
+    }
   }
   foreach ($field in @('resourceIds', 'lockIds')) {
     if ($Receipt[$field] -isnot [Collections.IList] -or $Receipt[$field].Count -gt 256) { throw 'Infrastructure receipt inventory is invalid.' }
