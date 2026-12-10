@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.2 - 2026-12-10
+
+- Backport the environment identity checks from Reference PR #180. Compare the named azd environment, process `AZURE_ENV_NAME` and infrastructure receipt `binding.environmentName` ordinally. Require scalar binding strings and retain case-insensitive ARM resource ID matching.
+
 ## 3.1.1 - 2026-10-20
 
 - Stop the interactive down-hook path before owned-lock removal when remaining cleanup records require postdown prompts that this process cannot collect. Preserve read-only plans, terminal journals and explicit noninteractive cleanup calls.
