@@ -69,6 +69,8 @@ Describe 'Maester nested planning preserves the entrypoint imports' {
         throw 'Repeated planning did not produce the expected stable, nonempty delta.'
       }
       Assert-MaesterConsentPlanApproval -Plan $second -ApprovedPlanHash $first.planHash
+      Import-Module (Join-Path $HooksRoot 'Maester-InfrastructureOwnership.psm1')
+      Assert-MaesterConsentPlanApproval -Plan $second -ApprovedPlanHash $first.planHash
       if (-not [object]::ReferenceEquals($approval, (Get-Module Maester-ConsentPlan))) {
         throw 'Planning replaced the caller approval module.'
       }
