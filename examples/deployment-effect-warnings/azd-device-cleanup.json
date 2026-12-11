@@ -1,0 +1,97 @@
+[
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-device-cleanup",
+      "commit": "7f34b49503c287b9ef9fa0490d67b97b745beb92",
+      "directory": "."
+    },
+    "phase": "firstRun",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "device-fresh",
+        "disposition": "notApplicable",
+        "evidence": [
+          "scripts/DeploymentIntent.ps1",
+          "scripts/postprovision.ps1"
+        ]
+      },
+      {
+        "code": "device-resources",
+        "disposition": "unknown",
+        "evidence": [
+          "infra/main.bicep",
+          "scripts/postprovision.ps1"
+        ]
+      }
+    ]
+  },
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-device-cleanup",
+      "commit": "7f34b49503c287b9ef9fa0490d67b97b745beb92",
+      "directory": "."
+    },
+    "phase": "rerun",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "device-linked",
+        "disposition": "retained",
+        "evidence": [
+          "scripts/DeploymentIntent.ps1",
+          "scripts/postprovision.ps1"
+        ]
+      },
+      {
+        "code": "device-linked-writes",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/postprovision.ps1#L405-L419",
+          "scripts/postprovision.ps1#L467-L489"
+        ]
+      },
+      {
+        "code": "device-partial",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/DeploymentIntent.ps1",
+          "scripts/postprovision.ps1"
+        ]
+      }
+    ]
+  },
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-device-cleanup",
+      "commit": "7f34b49503c287b9ef9fa0490d67b97b745beb92",
+      "directory": "."
+    },
+    "phase": "teardown",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "device-arm-down",
+        "disposition": "unknown",
+        "evidence": [
+          "azure.yaml",
+          "docs/operations.md"
+        ]
+      },
+      {
+        "code": "device-retained",
+        "disposition": "retained",
+        "evidence": [
+          "azure.yaml",
+          "docs/operations.md"
+        ]
+      }
+    ]
+  }
+]

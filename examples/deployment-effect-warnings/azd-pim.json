@@ -1,0 +1,111 @@
+[
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-pim",
+      "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+      "directory": "."
+    },
+    "phase": "firstRun",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "pim-plan",
+        "disposition": "notApplicable",
+        "evidence": [
+          "azure.yaml",
+          "infra/main.bicep",
+          "scripts/Post-Provision.ps1"
+        ]
+      },
+      {
+        "code": "pim-enforce",
+        "disposition": "unknown",
+        "evidence": [
+          "infra/main.bicep",
+          "scripts/AzdPim.Graph.psm1",
+          "scripts/Post-Provision.ps1"
+        ]
+      }
+    ]
+  },
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-pim",
+      "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+      "directory": "."
+    },
+    "phase": "rerun",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "pim-rerun",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/AzdPim.Graph.psm1",
+          "scripts/Post-Provision.ps1"
+        ]
+      },
+      {
+        "code": "pim-rerun-apply",
+        "disposition": "unknown",
+        "evidence": [
+          "scripts/Post-Provision.ps1#L85-L100"
+        ]
+      }
+    ]
+  },
+  {
+    "schemaVersion": "1.0",
+    "source": {
+      "repository": "nathanmcnulty/azd-pim",
+      "commit": "48bdbadb6a02c06fb4144e616ed9562b905b36ec",
+      "directory": "."
+    },
+    "phase": "teardown",
+    "basis": "pinnedSource",
+    "targetState": "unknown",
+    "effects": [
+      {
+        "code": "pim-owned",
+        "disposition": "owned",
+        "evidence": [
+          "scripts/Pre-Down.ps1"
+        ]
+      },
+      {
+        "code": "pim-adopted",
+        "disposition": "adopted",
+        "evidence": [
+          "scripts/Pre-Down.ps1"
+        ]
+      },
+      {
+        "code": "pim-retained",
+        "disposition": "retained",
+        "evidence": [
+          "scripts/Pre-Down.ps1"
+        ]
+      },
+      {
+        "code": "pim-session-revocation-retained",
+        "disposition": "retained",
+        "evidence": [
+          "README.md#L54",
+          "scripts/Pre-Down.ps1#L33-L58"
+        ]
+      },
+      {
+        "code": "pim-azure-down",
+        "disposition": "unknown",
+        "evidence": [
+          "azure.yaml",
+          "infra/main.bicep"
+        ]
+      }
+    ]
+  }
+]
