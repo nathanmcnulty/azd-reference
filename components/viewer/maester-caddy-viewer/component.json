@@ -1,0 +1,63 @@
+{
+  "$schema": "../../../schemas/component-manifest.schema.json",
+  "manifestVersion": "1.1",
+  "id": "maester-caddy-viewer",
+  "version": "0.1.0",
+  "description": "Source-only pilot for private Maester report projection and a fixed Caddy viewer.",
+  "status": "pilot",
+  "changelog": "components/viewer/maester-caddy-viewer/CHANGELOG.md",
+  "files": [
+    {
+      "source": "components/viewer/maester-caddy-viewer/prototype-sources.json",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/prototype-sources.json"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/infra/modules/maester-viewer-auth.bicep"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-private.bicep",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/infra/modules/maester-viewer-private.bicep"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerContent.psm1",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerIdentity.psm1",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerIdentity.psm1"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerProjection.psm1",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerProjection.psm1"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerWorker.psm1",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerWorker.psm1"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/scripts/Start-MaesterViewer.ps1",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Start-MaesterViewer.ps1"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/viewer/Caddyfile",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Caddyfile"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/viewer/Dockerfile",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Dockerfile"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/viewer/debian-inrelease.sha256",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/debian-inrelease.sha256"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/viewer/debian-snapshot.sources",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/debian-snapshot.sources"
+    },
+    {
+      "source": "components/viewer/maester-caddy-viewer/viewer/syft.yaml",
+      "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/syft.yaml"
+    }
+  ]
+}

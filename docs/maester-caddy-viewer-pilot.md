@@ -14,23 +14,34 @@ The starting point is the
 [reviewed Container prototype at 7abdfa96d340aa9f31da82e22f6b3d12415cee82](https://github.com/nathanmcnulty/azd-maester-containerappjob/tree/7abdfa96d340aa9f31da82e22f6b3d12415cee82)
 and the
 [merged design at 870cbe89dc00928935e145eb33e9799361221de0](https://github.com/nathanmcnulty/azd-maester/blob/870cbe89dc00928935e145eb33e9799361221de0/docs/report-viewer-design.md).
-The following filenames identify proposed inputs at that prototype revision.
-Canonical paths and per-file hashes belong to the future reviewed source candidate.
+The source-only pilot is
+[`maester-caddy-viewer@0.1.0`](../components/viewer/maester-caddy-viewer/component.json).
+The [prototype source ledger](../components/viewer/maester-caddy-viewer/prototype-sources.json)
+records the exact upstream commit and SHA-256 of each of the 12 reviewed files.
 
-| Boundary | Prototype source |
+| Reference-managed boundary | Paths inside the vendor directory |
 | --- | --- |
 | Projection protocol and content qualification | `scripts/Maester.ViewerProjection.psm1`, `scripts/Maester.ViewerContent.psm1` |
 | Projection reader and worker | `scripts/Maester.ViewerIdentity.psm1`, `scripts/Maester.ViewerWorker.psm1`, `scripts/Start-MaesterViewer.ps1` |
 | Private viewer and staged auth | `infra/modules/maester-viewer-private.bicep`, `infra/modules/maester-viewer-auth.bicep` |
 | Image build and fixed proxy policy | `viewer/Dockerfile`, `viewer/Caddyfile`, `viewer/debian-inrelease.sha256`, `viewer/debian-snapshot.sources`, `viewer/syft.yaml` |
 
-The runner and setup hooks stay host-owned. The Reference candidate needs a
-versioned manifest and changelog, reviewed file ownership and target paths,
-and a SHA-256 for each managed file. Consumers vendor exact copies and lock the
-component version, full source commit and file hashes so each host remains
-independently deployable without a runtime fetch from Reference. Candidate
-validation covers copied-byte drift, the projection and reader contracts,
-compiled private/auth policy and the affected callers using synthetic fixtures.
+The target root is `viewer/vendor/Azd.MaesterCaddyViewer/`. Use that directory
+as the Docker build context and its `viewer/Dockerfile` as the build file.
+The original relative COPY paths then resolve to the managed scripts and
+configuration. The worker's Maester report template is extracted from the
+hash-pinned Maester package during the build. The template, Caddy binary,
+PowerShell runtime, and base images are build inputs rather than source files
+vendored into each consumer.
+
+The runner, setup hooks, deployment wiring, feature flags, and owned cleanup
+stay host-owned. For source qualification, synchronize from an exact full
+Reference commit with `Sync-AzdComponent.ps1 -Revision` into a disposable target.
+Check the generated component lock with `Test-AzdComponentDrift.ps1`. A future
+consumer needs LF attributes for the vendor directory before staging the copies,
+so Git checkouts preserve their recorded SHA-256 on Windows as well. Runtime
+execution uses those local copies. Portfolio consumption follows the separate
+[component release contract](component-releases.md).
 
 ## Projection, identity and ingress
 
