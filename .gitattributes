@@ -12,3 +12,4 @@ components/powershell/intune-remediations/reviewed-noops/Firewall.ps1 whitespace
 
 # Keep the offline viewer fixture source hashes stable across platforms.
 examples/swa-report-viewer/**/*.cjs text eol=lf
+components/viewer/maester-caddy-viewer/** text eol=lf

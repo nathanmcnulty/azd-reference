@@ -143,6 +143,52 @@ Describe 'Component synchronization' {
         { & $sync -Component foundry-stateless-agent -TargetPath $consumer } | Should -Throw
     }
 
+    It 'vendors the exact Caddy viewer source and preserves its image build context' {
+        & $sync -Component maester-caddy-viewer -Revision $initialRevision -TargetPath $consumer | Out-Null
+        $lock = Get-Content -LiteralPath (Join-Path $consumer 'azd-components.lock.json') -Raw | ConvertFrom-Json
+        $lock.components.Count | Should -Be 1
+        $component = $lock.components[0]
+        $component.id | Should -BeExactly 'maester-caddy-viewer'
+        $component.version | Should -BeExactly '0.1.0'
+        $component.sourceRevision | Should -BeExactly $initialRevision
+        $component.files.Count | Should -Be 13
+
+        $targetPrefix = 'viewer/vendor/Azd.MaesterCaddyViewer/'
+        $vendorRoot = Join-Path $consumer $targetPrefix
+        $sourceLedger = Get-Content -LiteralPath (Join-Path $vendorRoot 'prototype-sources.json') -Raw |
+            ConvertFrom-Json
+        $sourceLedger.repository | Should -BeExactly 'https://github.com/nathanmcnulty/azd-maester-containerappjob'
+        $sourceLedger.revision | Should -BeExactly '7abdfa96d340aa9f31da82e22f6b3d12415cee82'
+        $sourceLedger.files.Count | Should -Be 12
+        @($sourceLedger.files.path | Sort-Object -Unique).Count | Should -Be 12
+        foreach ($file in $sourceLedger.files) {
+            $target = $targetPrefix + $file.path
+            $record = @($component.files | Where-Object target -CEQ $target)
+            $record.Count | Should -Be 1
+            $record[0].sha256 | Should -BeExactly $file.sha256
+            (Get-FileHash -LiteralPath (Join-Path $consumer $target)).Hash.ToLowerInvariant() |
+                Should -BeExactly $file.sha256
+        }
+
+        $dockerfile = Join-Path $vendorRoot 'viewer/Dockerfile'
+        $copySources = @(
+            foreach ($line in Get-Content -LiteralPath $dockerfile) {
+                if ($line -cmatch '^COPY (?<paths>[^-].*) \S+$') {
+                    $Matches.paths -split ' '
+                }
+            }
+        )
+        $copySources.Count | Should -Be 8
+        foreach ($path in $copySources) {
+            $sourceLedger.files.path | Should -Contain $path
+            Test-Path -LiteralPath (Join-Path $vendorRoot $path) -PathType Leaf | Should -BeTrue
+        }
+
+        { & $drift -TargetPath $consumer } | Should -Not -Throw
+        Add-Content -LiteralPath (Join-Path $vendorRoot 'viewer/Caddyfile') -Value '# consumer drift'
+        { & $drift -TargetPath $consumer } | Should -Throw
+    }
+
     It 'is deterministic for the same component revision' {
         & $sync -Component deployment-validation -TargetPath $consumer | Out-Null
         $firstHash = (Get-FileHash -LiteralPath (Join-Path $consumer 'azd-components.lock.json') -Algorithm SHA256).Hash
