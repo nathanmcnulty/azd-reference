@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.2.0 - 2026-12-11
+
+- Let host wrappers pass their already validated azd environment snapshot to standard preup and predown. The hooks consume that snapshot without rereading azd or substituting process values. Explicit predown snapshots require the selected subscription and reject legacy Exchange RBAC cleanup that can switch to an interactive account. Existing calls without a snapshot retain their behavior.
+
 ## 2.1.0 - 2026-10-19
 
 - Pin Maester setup to process-scoped token caching through coordinator 1.1.0. Refuse inherited non-Process contexts rather than risk SDK failure cleanup against a persistent context; document SDK shared-record/internal-fallback limitations.
