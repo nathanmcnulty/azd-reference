@@ -26,6 +26,7 @@ Describe 'Supported PowerShell and Pester baseline' {
         @{ Tool = 'Export-AzdBacklogMarkdown.ps1' }
         @{ Tool = 'Get-AzdBacklogStatus.ps1' }
         @{ Tool = 'Get-AzdPermissionComparison.ps1' }
+        @{ Tool = 'Sync-AzdComponent.ps1' }
         @{ Tool = 'Test-AzdBacklog.ps1' }
     ) {
         $toolPath = Join-Path $script:repoRoot "tooling/$Tool"
