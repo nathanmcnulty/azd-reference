@@ -146,6 +146,8 @@ jobs:
 
       - name: Build Bicep
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           az bicep build --file ./skeleton/infra/main.bicep --stdout | Out-Null
           az bicep build --file ./examples/deployment-check/infra/main.bicep --stdout | Out-Null
           az bicep build --file ./components/bicep/azure-monitor-scheduled-query-notifications/logic-app-action-group.bicep --stdout | Out-Null
