@@ -827,7 +827,7 @@ The weekly governance audit stops before inspecting repositories because its ded
 
 Review REF-014 against the current repository state. Its status or authorization class is not eligible for an actionable generated handoff. Do not claim or execute it without explicit selection, satisfied dependencies, and every required authorization. Never interpret this generated view as approval.
 
-## REF-015: Qualify stateless Foundry and solution-owned security worker seams
+## REF-018: Qualify stateless Foundry and solution-owned security worker seams
 
 - **Kind:** feature
 - **Priority:** P1
@@ -883,4 +883,4 @@ Exchange needs real deployable worker adapters and optional tool-free advisory i
 
 **Review and authorization note:**
 
-Review REF-015 against the current repository state. Its status or authorization class is not eligible for an actionable generated handoff. Do not claim or execute it without explicit selection, satisfied dependencies, and every required authorization. Never interpret this generated view as approval.
+Review REF-018 against the current repository state. Its status or authorization class is not eligible for an actionable generated handoff. Do not claim or execute it without explicit selection, satisfied dependencies, and every required authorization. Never interpret this generated view as approval.
