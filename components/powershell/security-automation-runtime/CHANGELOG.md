@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.1
+
+- Assign a distinct component version to the managed bytes on Reference main after #160. The earlier reviewed pilot and the merged revision identified different managed content as 2.0.0.
+- Include the merged filesystem evidence checks, runner-parameter preflight, and captured package and schedule readbacks. The invocation and runner contract remains 2.0.
+
 ## 2.0.0
 
 - Breaking runner contract: hosted bundles require schema 2.0 and runnerContractVersion 2.0, with an explicit InvocationContext parameter on every runner. All runners are preflighted before any executes; old bundles are rejected without fallback.
