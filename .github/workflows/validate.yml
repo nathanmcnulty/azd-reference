@@ -135,7 +135,9 @@ jobs:
         run: |
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
+          npm run sync-schema
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../../../tooling/Test-CatalogValidatorSuite.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
