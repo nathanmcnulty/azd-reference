@@ -14,8 +14,8 @@ The starting point is the
 [reviewed Container prototype at 7abdfa96d340aa9f31da82e22f6b3d12415cee82](https://github.com/nathanmcnulty/azd-maester-containerappjob/tree/7abdfa96d340aa9f31da82e22f6b3d12415cee82)
 and the
 [merged design at 870cbe89dc00928935e145eb33e9799361221de0](https://github.com/nathanmcnulty/azd-maester/blob/870cbe89dc00928935e145eb33e9799361221de0/docs/report-viewer-design.md).
-The source-only pilot is
-[`maester-caddy-viewer@0.1.0`](../components/viewer/maester-caddy-viewer/component.json).
+The original source-only pilot is
+[`maester-caddy-viewer@0.1.0`](https://github.com/nathanmcnulty/azd-reference/blob/a4ca068c7c61b9776acb792cc7aaedc969d76f11/components/viewer/maester-caddy-viewer/component.json).
 The [prototype source ledger](../components/viewer/maester-caddy-viewer/prototype-sources.json)
 records the exact upstream commit and SHA-256 of each of the 12 reviewed files.
 
@@ -41,10 +41,17 @@ accepted and revalidated the 2.2.0 template. The production template hash
 check rejected 2.3.0, and a separate diagnostic rejected its changed Markdown
 URL transformation boundary.
 
-A hash update alone is insufficient to qualify a new content policy. Supporting
-2.3.0 requires reviewing and versioning the Reference content policy with the
-pinned template and static assets, and still requires the existing signed image
-digest, SBOM, and native qualification gates.
+The [0.2.0 source pilot](../components/viewer/maester-caddy-viewer/component.json)
+adds a separate projection for the exact 2.3.0 template and preserves the
+original 2.2.0 projection. The [content-policy source ledger](../components/viewer/maester-caddy-viewer/content-policy-sources.json)
+identifies the derived module and its pinned package, template, and executable
+script inputs. The original prototype ledger remains the record of the
+reviewed 0.1.0 files.
+
+The image recipe still selects 2.2.0 by default and bundles one template. A
+2.3.0 producer and reader require matching qualified assets and evidence
+for retained-snapshot continuity and rollback. Signed image digest, SBOM, and
+native qualification remain separate gates.
 
 The runner, setup hooks, deployment wiring, feature flags, and owned cleanup
 stay host-owned. For source qualification, synchronize from an exact full
