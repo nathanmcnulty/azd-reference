@@ -238,7 +238,7 @@ function ConvertTo-MaesterViewerReportProjectionCore {
   }
 }
 
-function Get-MaesterViewerInertBoundaries {
+function Get-MaesterViewerInertBoundary {
   param([Parameter(Mandatory)][string]$Template)
 
   $dataMarker = $script:InertDataOpen + $script:InertDataAssignment + $script:InertDataSentinel + '</script>'
@@ -298,7 +298,7 @@ function ConvertTo-MaesterViewerInertProjection {
   }
   $template = ConvertFrom-MaesterViewerStrictUtf8 $TemplateBytes 'Viewer template'
   $report = ConvertFrom-MaesterViewerStrictUtf8 $ReportBytes 'Viewer report'
-  $parts = Get-MaesterViewerInertBoundaries $template
+  $parts = Get-MaesterViewerInertBoundary $template
   # The writer appends one platform newline and escapes these characters before inserting JSON.
   $ending = if ($report.EndsWith("`r`n", [StringComparison]::Ordinal)) { "`r`n" } else { "`n" }
   $json = Get-MaesterViewerInertPayload $report $parts.WriterPrefix ($parts.Suffix + $ending)
@@ -341,7 +341,7 @@ function ConvertTo-MaesterViewerInertProjection {
 function Assert-MaesterViewerInertProjection {
   param([byte[]]$HtmlBytes, [string]$Candidate, [byte[]]$TemplateBytes, [string]$Template)
 
-  $parts = Get-MaesterViewerInertBoundaries $Template
+  $parts = Get-MaesterViewerInertBoundary $Template
   $json = Get-MaesterViewerInertPayload $Candidate $parts.ProjectionPrefix $parts.Suffix
   $rawReport = [Text.Encoding]::UTF8.GetBytes($parts.WriterPrefix + $json + $parts.Suffix + "`n")
   $rebuilt = ConvertTo-MaesterViewerInertProjection $rawReport $TemplateBytes

@@ -4,7 +4,7 @@
   "derivedFile": {
     "path": "scripts/Maester.ViewerContent.psm1",
     "prototypeSha256": "de70ebade3b7843bf2b2fba78288f848554ee1ee10248afcc412c892d6bc2200",
-    "sha256": "a16bae15ef148d8cd6ba700a4beb34c63410e3f3cbf0a66161e2b0bc4856e1a7"
+    "sha256": "ce4eb9c5d95b190b03e6912beb50fffe1da7e20cbace8b535151dd15592a3713"
   },
   "maester230": {
     "packageVersion": "2.3.0",
