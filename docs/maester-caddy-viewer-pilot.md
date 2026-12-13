@@ -34,6 +34,18 @@ hash-pinned Maester package during the build. The template, Caddy binary,
 PowerShell runtime, and base images are build inputs rather than source files
 vendored into each consumer.
 
+Pilot 0.1.0 accepts the exact Maester 2.2.0 report template. The current
+reviewed default [Container Apps Job runtime package lock](https://github.com/nathanmcnulty/azd-maester-containerappjob/blob/3879b2b842d219fe01459eb074fdcba3749a1248/runtime-packages.lock.json)
+pins Maester 2.3.0. A synthetic offline replay with genuine pinned packages
+accepted and revalidated the 2.2.0 template. The production template hash
+check rejected 2.3.0, and a separate diagnostic rejected its changed Markdown
+URL transformation boundary.
+
+A hash update alone is insufficient to qualify a new content policy. Supporting
+2.3.0 requires reviewing and versioning the Reference content policy with the
+pinned template and static assets, and still requires the existing signed image
+digest, SBOM, and native qualification gates.
+
 The runner, setup hooks, deployment wiring, feature flags, and owned cleanup
 stay host-owned. For source qualification, synchronize from an exact full
 Reference commit with `Sync-AzdComponent.ps1 -Revision` into a disposable target.
