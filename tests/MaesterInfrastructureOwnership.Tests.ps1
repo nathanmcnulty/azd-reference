@@ -19,7 +19,7 @@ Describe 'Fresh dedicated resource-group ownership' {
     $global:InfrastructureTestState = @{
       Values = @{ AZURE_ENV_NAME = 'fresh'; AZURE_SUBSCRIPTION_ID = $parameters.SubscriptionId; AZURE_TENANT_ID = $parameters.TenantId;
         AZURE_LOCATION = 'eastus2'; AZURE_RESOURCE_GROUP = 'rg-fresh' }
-      GroupId = $groupId; Group = $null; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; WrongId = $false
+      GroupId = $groupId; Group = $null; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; WrongId = $false; ArrayCreateId = $false
       ResourceIds = @($resourceId); LockIds = @(); Requests = [Collections.Generic.List[object]]::new(); ReceiptPath = $receiptPath
       ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
     }
@@ -40,6 +40,7 @@ Describe 'Fresh dedicated resource-group ownership' {
         if ($pending.state -ne 'Pending' -or $pending.createStatus -ne 0) { throw 'Create occurred before durable pending checkpoint.' }
         if ($state.CreateThrow) { throw 'Synthetic timeout' }
         $state.Group = @{ id = $(if ($state.WrongId) { "$($state.GroupId)-other" } else { $state.GroupId }); tags = $Body.tags; properties = @{ provisioningState = 'Succeeded' } }
+        if ($state.ArrayCreateId) { $state.Group.id = @($state.Group.id) }
         $state.GetStatus = 200
         return @{ StatusCode = $state.CreateStatus; Value = $state.Group }
       }
@@ -320,6 +321,63 @@ Describe 'Fresh dedicated resource-group ownership' {
     }
     $receipt | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $receiptPath
     (Test-MaesterInfrastructureOwnership @parameters).SafeToDelete | Should -BeFalse
+  }
+
+  It 'rejects malformed receipt <Case> before reading ARM or changing the receipt' -ForEach @(
+    @{ Case = 'string absence status'; Field = 'preexistenceStatus'; Value = '404' }
+    @{ Case = 'string creation status'; Field = 'createStatus'; Value = '201' }
+    @{ Case = 'culture-equivalent Ready state'; Field = 'state'; Value = "Re$([char]0x00AD)ady" }
+    @{ Case = 'culture-equivalent lock state'; Field = 'lockStates'; Value = "Pres$([char]0x00AD)ent" }
+  ) {
+    Complete-TestInfrastructure -WithLocks
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    if ($Field -eq 'lockStates') { $receipt.lockStates[$lockId] = $Value }
+    else { $receipt[$Field] = $Value }
+    $receipt | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $receiptPath
+    $before = Get-Content -LiteralPath $receiptPath -Raw
+    $global:InfrastructureTestState.Requests.Clear()
+
+    $result = Test-MaesterInfrastructureOwnership @parameters
+    $result.SafeToDelete | Should -BeFalse
+    $result.SafeToUnlock | Should -BeFalse
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    (Get-Content -LiteralPath $receiptPath -Raw) | Should -BeExactly $before
+  }
+
+  It 'rejects malformed live group <Case> before reading child inventories' -ForEach @(
+    @{ Case = 'array resource ID' }
+    @{ Case = 'array ownership marker' }
+    @{ Case = 'array provisioning state' }
+    @{ Case = 'culture-equivalent group ID' }
+    @{ Case = 'culture-equivalent ownership marker' }
+  ) {
+    Complete-TestInfrastructure
+    $state = $global:InfrastructureTestState
+    $marker = $state.Group.tags['maester-ownership-id']
+    switch ($Case) {
+      'array resource ID' { $state.Group.id = @($groupId) }
+      'array ownership marker' { $state.Group.tags['maester-ownership-id'] = @($marker) }
+      'array provisioning state' { $state.Group.properties.provisioningState = @('Succeeded') }
+      'culture-equivalent group ID' { $state.Group.id = $groupId.Replace('rg-fresh', "rg-fr$([char]0x00AD)esh") }
+      'culture-equivalent ownership marker' { $state.Group.tags['maester-ownership-id'] = "$marker$([char]0x00AD)" }
+    }
+    $before = Get-Content -LiteralPath $receiptPath -Raw
+    $state.Requests.Clear()
+
+    $result = Test-MaesterInfrastructureOwnership @parameters
+    $result.SafeToDelete | Should -BeFalse
+    $result.SafeToUnlock | Should -BeFalse
+    $state.Requests.Count | Should -Be 1
+    $state.Requests[0].Method | Should -BeExactly 'GET'
+    (Get-Content -LiteralPath $receiptPath -Raw) | Should -BeExactly $before
+  }
+
+  It 'retains Pending when the create response uses array-valued ownership proof' {
+    $global:InfrastructureTestState.ArrayCreateId = $true
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*did not return exact 201 Created proof*'
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    $receipt.state | Should -BeExactly 'Pending'
+    $receipt.createStatus | Should -Be 0
   }
 
   It 'rejects target retargeting and unsafe environment paths before any ARM mutation' {

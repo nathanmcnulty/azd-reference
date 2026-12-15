@@ -120,7 +120,7 @@ function Open-MaesterInfrastructureReceipt {
 function Assert-MaesterInfrastructureFields {
   param($Value, [string[]]$Fields)
   if ($Value -isnot [Collections.IDictionary] -or $Value.Count -ne $Fields.Count) { throw 'Infrastructure receipt schema is invalid.' }
-  foreach ($key in $Value.Keys) { if ($key -cnotin $Fields) { throw 'Infrastructure receipt has unsupported fields.' } }
+  foreach ($key in $Value.Keys) { if (-not $Fields.Contains($key)) { throw 'Infrastructure receipt has unsupported fields.' } }
 }
 
 function Assert-MaesterInfrastructureId {
@@ -138,7 +138,10 @@ function Assert-MaesterInfrastructureReceipt {
   foreach ($field in @('state', 'ownershipId', 'sourceHash', 'createdAt')) { if ($Receipt[$field] -isnot [string]) { throw 'Infrastructure receipt metadata must be text.' } }
   if (-not [DateTimeOffset]::TryParseExact($Receipt.createdAt, 'o', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$timestamp)) { throw 'Infrastructure receipt timestamp is invalid.' }
   if ($Receipt.externalSetupStarted -isnot [bool]) { throw 'Infrastructure external-setup marker must be a boolean.' }
-  if ($Receipt.schemaVersion -ne 1 -or $Receipt.state -cnotin @('Pending', 'Created', 'Ready') -or
+  foreach ($field in @('preexistenceStatus', 'createStatus')) {
+    if ($Receipt[$field] -isnot [int] -and $Receipt[$field] -isnot [long]) { throw 'Infrastructure receipt HTTP status must be an integer.' }
+  }
+  if ($Receipt.schemaVersion -ne 1 -or -not @('Pending', 'Created', 'Ready').Contains($Receipt.state) -or
       $Receipt.preexistenceStatus -ne 404 -or $Receipt.createStatus -notin @(0, 201) -or
       ($Receipt.state -ne 'Pending' -and $Receipt.createStatus -ne 201) -or
       $Receipt.ownershipId -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
@@ -162,7 +165,7 @@ function Assert-MaesterInfrastructureReceipt {
   if ($Receipt.lockStates -isnot [Collections.IDictionary] -or $Receipt.lockStates.Count -ne $Receipt.lockIds.Count) { throw 'Infrastructure lock states are malformed.' }
   foreach ($id in $Receipt.lockIds) {
     if ($id -notmatch '/providers/Microsoft.Authorization/locks/[^/]+$' -or $id -inotIn $Receipt.resourceIds -or
-        $Receipt.lockStates[$id] -cnotin @('Present', 'PendingRemoval', 'Removed')) { throw 'Infrastructure lock ownership is invalid.' }
+        -not @('Present', 'PendingRemoval', 'Removed').Contains($Receipt.lockStates[$id])) { throw 'Infrastructure lock ownership is invalid.' }
   }
   if ($Receipt.state -ne 'Ready' -and ($Receipt.resourceIds.Count -ne 0 -or $Receipt.lockIds.Count -ne 0)) { throw 'Unfinished infrastructure ownership cannot contain an adopted inventory.' }
   if ($Receipt.state -eq 'Ready' -and $Receipt.resourceIds.Count -eq 0) { throw 'Infrastructure ownership has no declared resources.' }
@@ -233,14 +236,27 @@ function Invoke-MaesterInfrastructureArm {
   } finally { $token = $null }
 }
 
+function Test-MaesterInfrastructureGroupId {
+  param($Value, [string]$ExpectedId)
+  return ($Value -is [Collections.IDictionary] -and $Value['id'] -is [string] -and
+    [string]::Equals($Value['id'], $ExpectedId, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Test-MaesterInfrastructureGroupMarker {
+  param($Value, [string]$ExpectedMarker)
+  return ($Value['tags'] -is [Collections.IDictionary] -and $Value['tags'][$script:InfrastructureMarker] -is [string] -and
+    [string]::Equals($Value['tags'][$script:InfrastructureMarker], $ExpectedMarker, [StringComparison]::Ordinal))
+}
+
 function Assert-MaesterInfrastructureGroup {
   param($Response, $Receipt, $Context)
-  if ($Response.StatusCode -ne 200 -or $Response.Value -isnot [Collections.IDictionary] -or
-      $Response.Value['id'] -ine $Context.binding.resourceGroupId -or
-      $Response.Value['tags'] -isnot [Collections.IDictionary] -or
-      $Response.Value['tags'][$script:InfrastructureMarker] -cne $Receipt.ownershipId -or
+  if ($Response.StatusCode -ne 200 -or -not (Test-MaesterInfrastructureGroupId $Response.Value $Context.binding.resourceGroupId) -or
+      -not (Test-MaesterInfrastructureGroupMarker $Response.Value $Receipt.ownershipId) -or
       $Response.Value['properties'] -isnot [Collections.IDictionary] -or
-      $Response.Value['properties']['provisioningState'] -cne 'Succeeded') { throw 'The live resource group does not match the proven created ownership marker and target.' }
+      $Response.Value['properties']['provisioningState'] -isnot [string] -or
+      -not [string]::Equals($Response.Value['properties']['provisioningState'], 'Succeeded', [StringComparison]::Ordinal)) {
+    throw 'The live resource group does not match the proven created ownership marker and target.'
+  }
 }
 
 function Initialize-MaesterInfrastructureOwnership {
@@ -262,7 +278,7 @@ function Initialize-MaesterInfrastructureOwnership {
       return [pscustomobject]@{ Owned = $true; State = $receipt.state; ResourceGroupId = $context.binding.resourceGroupId }
     }
     $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
-    if ($group.StatusCode -eq 200 -and $group.Value -is [Collections.IDictionary] -and $group.Value['id'] -ieq $context.binding.resourceGroupId) {
+    if ($group.StatusCode -eq 200 -and (Test-MaesterInfrastructureGroupId $group.Value $context.binding.resourceGroupId)) {
       Write-Warning 'This resource group already exists. Provisioning may continue, but automatic down is blocked because it was not created with an ownership receipt.'
       return [pscustomobject]@{ Owned = $false; State = 'Existing'; ResourceGroupId = $context.binding.resourceGroupId }
     }
@@ -282,9 +298,8 @@ function Initialize-MaesterInfrastructureOwnership {
     # It has no documented atomic create-only/If-None-Match contract. A concurrent
     # creator may therefore receive an update; that outcome is NEVER adopted.
     $created = Invoke-MaesterInfrastructureArm $context PUT "$($context.binding.resourceGroupId)?api-version=2021-04-01" @{ location = $location; tags = @{ $script:InfrastructureMarker = $receipt.ownershipId; 'azd-env-name' = $EnvironmentName } }
-    if ($created.StatusCode -ne 201 -or $created.Value -isnot [Collections.IDictionary] -or
-        $created.Value['id'] -ine $context.binding.resourceGroupId -or $created.Value['tags'] -isnot [Collections.IDictionary] -or
-        $created.Value['tags'][$script:InfrastructureMarker] -cne $receipt.ownershipId) {
+    if ($created.StatusCode -ne 201 -or -not (Test-MaesterInfrastructureGroupId $created.Value $context.binding.resourceGroupId) -or
+        -not (Test-MaesterInfrastructureGroupMarker $created.Value $receipt.ownershipId)) {
       throw 'Resource-group creation did not return exact 201 Created proof. Its pending receipt remains unresolved; automatic down is blocked.'
     }
     $receipt.state = 'Created'; $receipt.createStatus = 201
