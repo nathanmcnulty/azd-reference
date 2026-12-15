@@ -149,9 +149,9 @@ Describe 'Component synchronization' {
         $lock.components.Count | Should -Be 1
         $component = $lock.components[0]
         $component.id | Should -BeExactly 'maester-caddy-viewer'
-        $component.version | Should -BeExactly '0.1.0'
+        $component.version | Should -BeExactly '0.2.0'
         $component.sourceRevision | Should -BeExactly $initialRevision
-        $component.files.Count | Should -Be 13
+        $component.files.Count | Should -Be 14
 
         $targetPrefix = 'viewer/vendor/Azd.MaesterCaddyViewer/'
         $vendorRoot = Join-Path $consumer $targetPrefix
@@ -161,14 +161,38 @@ Describe 'Component synchronization' {
         $sourceLedger.revision | Should -BeExactly '7abdfa96d340aa9f31da82e22f6b3d12415cee82'
         $sourceLedger.files.Count | Should -Be 12
         @($sourceLedger.files.path | Sort-Object -Unique).Count | Should -Be 12
+        $prototypeHash = (Get-FileHash -LiteralPath (Join-Path $vendorRoot 'prototype-sources.json')).Hash.ToLowerInvariant()
+        $prototypeHash | Should -BeExactly '1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b'
+        $policyPath = Join-Path $vendorRoot 'content-policy-sources.json'
+        $policyLedger = Get-Content -LiteralPath $policyPath -Raw | ConvertFrom-Json
+        $policyLedger.componentVersion | Should -BeExactly $component.version
+        $policyLedger.prototypeLedgerSha256 | Should -BeExactly $prototypeHash
+        $derived = $policyLedger.derivedFile
+        $derived.path | Should -BeExactly 'scripts/Maester.ViewerContent.psm1'
+        $policyLedger.maester230.packageVersion | Should -BeExactly '2.3.0'
+        $policyLedger.maester230.packageSha256 | Should -BeExactly '95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0'
+
+        $policyTarget = $targetPrefix + 'content-policy-sources.json'
+        $policyRecord = @($component.files | Where-Object target -CEQ $policyTarget)
+        $policyRecord.Count | Should -Be 1
+        $policyRecord[0].sha256 | Should -BeExactly (Get-FileHash -LiteralPath $policyPath).Hash.ToLowerInvariant()
         foreach ($file in $sourceLedger.files) {
             $target = $targetPrefix + $file.path
             $record = @($component.files | Where-Object target -CEQ $target)
             $record.Count | Should -Be 1
-            $record[0].sha256 | Should -BeExactly $file.sha256
+            $expectedHash = $file.sha256
+            if ($file.path -ceq $derived.path) {
+                $derived.prototypeSha256 | Should -BeExactly $file.sha256
+                $expectedHash = $derived.sha256
+            }
+            $record[0].sha256 | Should -BeExactly $expectedHash
             (Get-FileHash -LiteralPath (Join-Path $consumer $target)).Hash.ToLowerInvariant() |
-                Should -BeExactly $file.sha256
+                Should -BeExactly $expectedHash
         }
+
+        $contentSource = Get-Content -LiteralPath (Join-Path $vendorRoot $derived.path) -Raw
+        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester230.templateSha256.ToUpperInvariant()))
+        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester230.projectedModuleSha256Base64))
 
         $dockerfile = Join-Path $vendorRoot 'viewer/Dockerfile'
         $copySources = @(
