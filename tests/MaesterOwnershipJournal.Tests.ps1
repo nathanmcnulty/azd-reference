@@ -131,6 +131,37 @@ Describe 'Durable environment-bound Maester ownership journal' {
     { Get-MaesterOwnershipJournal $session } | Should -Throw '*size*'
   }
 
+  It 'rejects noncanonical journal wire evidence <Case> through open and read' -ForEach @(
+    @{ Case = 'array wrapped root'; Error = '*JSON object*' }
+    @{ Case = 'empty schema array'; Error = '*schema version*' }
+    @{ Case = 'singleton schema array'; Error = '*schema version*' }
+    @{ Case = 'culture-equivalent schema'; Error = '*schema version*' }
+    @{ Case = 'culture-equivalent project binding'; Error = '*binding does not match*' }
+    @{ Case = 'culture-equivalent record state'; Error = '*ownership or state*' }
+    @{ Case = 'culture-equivalent record ownership'; Error = '*ownership or state*' }
+  ) {
+    $binding.projectName = 'Project'
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+    Start-MaesterOwnedOperation -Session $session @parameters | Out-Null
+    $wire = [IO.File]::ReadAllText($path)
+    switch ($Case) {
+      'array wrapped root' { $wire = '[' + $wire + ']' }
+      'empty schema array' { $wire = $wire.Replace('"schemaVersion":"1.0"', '"schemaVersion":[]') }
+      'singleton schema array' { $wire = $wire.Replace('"schemaVersion":"1.0"', '"schemaVersion":["1.0"]') }
+      'culture-equivalent schema' { $wire = $wire.Replace('"schemaVersion":"1.0"', '"schemaVersion":"1\u00ad.0"') }
+      'culture-equivalent project binding' { $wire = $wire.Replace('"projectName":"Project"', '"projectName":"Pro\u00adject"') }
+      'culture-equivalent record state' { $wire = $wire.Replace('"state":"pending"', '"state":"pen\u00adding"') }
+      'culture-equivalent record ownership' { $wire = $wire.Replace('"ownership":"Created"', '"ownership":"Cre\u00adated"') }
+    }
+    [IO.File]::WriteAllText($path, $wire)
+
+    { Get-MaesterOwnershipJournal $session } | Should -Throw $Error
+    $session.Dispose()
+    { $reopened = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding -RequireExisting; $reopened.Dispose() } |
+      Should -Throw $Error
+    [IO.File]::ReadAllText($path) | Should -BeExactly $wire
+  }
+
   It 'rejects credential fields and unexpected nested metadata before pending is persisted' {
     $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
     $original = [IO.File]::ReadAllText($path)

@@ -111,10 +111,10 @@ Describe 'Offline shared mutation concurrency contract' {
     (Get-TestPlan).operations[0].reason | Should -BeExactly 'concurrentChangeConflict'
   }
 
-  It 'does not classify a culture-equivalent journal state as applied' {
+  It 'rejects a culture-equivalent journal state before restoration classification' {
     $record.state = $record.state.Insert(2, [char]0x00ad)
     Update-TestEvidence
-    (Get-TestPlan).operations[0].reason | Should -BeExactly 'receiptNotApplied'
+    { Get-TestPlan } | Should -Throw '*invalid ownership or state value*'
   }
 
   It 'rejects conflicting exact provider IDs and tuple values' {

@@ -206,8 +206,11 @@ function Read-MaesterJournalFile {
   $options = [System.Text.Json.JsonDocumentOptions]::new()
   $options.MaxDepth = 16
   $document = [System.Text.Json.JsonDocument]::Parse($json, $options)
-  try { Assert-MaesterJournalJsonKeys $document.RootElement } finally { $document.Dispose() }
-  $journal = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String -Depth 16 -ErrorAction Stop
+  try {
+    if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) { throw 'Ownership journal must be a JSON object.' }
+    Assert-MaesterJournalJsonKeys $document.RootElement
+  } finally { $document.Dispose() }
+  $journal = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String -Depth 16 -ErrorAction Stop
   Assert-MaesterJournalDocument $journal $binding
   return $journal
 }
@@ -360,9 +363,11 @@ function Assert-MaesterJournalMetadata {
 function Assert-MaesterJournalDocument {
   param($Journal, $Binding)
   Assert-MaesterJournalFields $Journal @('schemaVersion', 'binding', 'records') @('schemaVersion', 'binding', 'records') 'document'
-  if ($Journal.schemaVersion -cne '1.0') { throw 'Unsupported ownership journal schema version.' }
+  if ($Journal.schemaVersion -isnot [string] -or -not [string]::Equals($Journal.schemaVersion, '1.0', [StringComparison]::Ordinal)) { throw 'Unsupported ownership journal schema version.' }
   Assert-MaesterJournalBinding $Journal.binding
-  if ((ConvertTo-MaesterJournalCanonicalJson $Journal.binding) -cne (ConvertTo-MaesterJournalCanonicalJson $Binding)) { throw 'Ownership journal binding does not match the selected deployment.' }
+  $actualBinding = ConvertTo-MaesterJournalCanonicalJson $Journal.binding
+  $expectedBinding = ConvertTo-MaesterJournalCanonicalJson $Binding
+  if (-not [string]::Equals($actualBinding, $expectedBinding, [StringComparison]::Ordinal)) { throw 'Ownership journal binding does not match the selected deployment.' }
   if ($Journal.records -isnot [System.Collections.IList] -or $Journal.records.Count -gt $script:JournalMaximumRecords) { throw 'Ownership journal records must be a bounded array.' }
   $operations = @{}
   $activeKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -376,7 +381,10 @@ function Assert-MaesterJournalDocument {
     if ($record.planHash -isnot [string] -or $record.planHash -cnotmatch '^[0-9a-f]{64}$') { throw 'Ownership journal requires an exact lowercase SHA256 plan hash.' }
     if ($record.kind -isnot [string] -or $record.kind -cnotin @($script:JournalKindContracts.Keys)) { throw 'Ownership journal contains an unsupported operation kind.' }
     $contract = $script:JournalKindContracts[$record.kind]
-    if ($record.ownership -cnotin @($contract.ownership) -or $record.state -cnotin @('pending', 'applied', 'deleting', 'deleted', 'conflict')) { throw 'Ownership journal contains an invalid ownership or state value.' }
+    if ($record.ownership -isnot [string] -or -not @($contract.ownership).Contains($record.ownership) -or
+        $record.state -isnot [string] -or -not @('pending', 'applied', 'deleting', 'deleted', 'conflict').Contains($record.state)) {
+      throw 'Ownership journal contains an invalid ownership or state value.'
+    }
     if ($record.state -cne 'deleted' -and -not $activeKeys.Add($record.key)) { throw 'Ownership journal contains duplicate active operation keys.' }
     $expectedAllowed = @($contract.expected + $script:JournalOptionalExpectedFields[$record.kind] + @('tenantId', 'runtimeResourceId', 'runtimePrincipalId'))
     Assert-MaesterJournalMetadata $record.expected $expectedAllowed $contract.expected $Binding 'expected' $record.kind
