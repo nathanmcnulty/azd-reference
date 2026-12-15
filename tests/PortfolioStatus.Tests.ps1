@@ -223,4 +223,145 @@ updates:
         $result = (@(& $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath))[0]
         $result.findings | Should -Contain 'dependencyUpdatesNotGroupedAndBounded'
     }
+
+    It 'keeps an unavailable checkout and later real drift visible in the workflow report' {
+        $workflow = Get-Content -LiteralPath (Join-Path $script:repoRoot '.github/workflows/portfolio-drift.yml') -Raw
+        $stepNames = @('Check out registered public consumers', 'Generate portfolio report', 'Audit locks, provenance, drift, and repository baseline')
+        $stepBodies = @{}
+        foreach ($step in $stepNames) {
+            $pattern = "(?s)- name: $([regex]::Escape($step))\r?\n.*?run: \|\r?\n(?<code>.*?)(?=\r?\n      - name:|\z)"
+            $body = [regex]::Match($workflow, $pattern).Groups['code'].Value
+            $body | Should -Not -BeNullOrEmpty
+            $stepBodies[$step] = $body -replace '(?m)^          ', ''
+        }
+        $workflow | Should -Match 'if: \$\{\{ !cancelled\(\) && steps\.report\.outcome == ''success'' \}\}'
+
+        # Commit a complete baseline fixture, then deliberately drift one of its managed files.
+        New-Item -Path (Join-Path $checkout '.azd') -ItemType Directory | Out-Null
+        Set-Content -LiteralPath (Join-Path $checkout 'scripts/Test-Repository.ps1') -Value 'param()'
+        foreach ($path in 'LICENSE', 'README.md', 'SECURITY.md', 'azure.yaml', '.azd/catalog.json') {
+            Set-Content -LiteralPath (Join-Path $checkout $path) -Value 'fixture'
+        }
+        @'
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ['*']
+'@ | Set-Content -LiteralPath (Join-Path $checkout '.github/dependabot.yml')
+        & git -C $checkout add --all
+        & git -C $checkout commit -m 'Complete baseline' | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        & git -C $checkout branch clean
+        Add-Content -LiteralPath $managed -Value '# managed bytes changed'
+        & git -C $checkout add --all
+        & git -C $checkout commit -m 'Introduce managed-file drift' | Out-Null
+        $LASTEXITCODE | Should -Be 0
+
+        $jobRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $jobRoot 'portfolio') -Force | Out-Null
+        $jobReference = Join-Path $jobRoot 'portfolio/azd-reference'
+        Move-Item -LiteralPath $reference -Destination $jobReference
+        $prototype = (Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json).consumers[0]
+        $cases = [ordered]@{ 'consumer-unavailable' = 'main'; 'consumer-drifted' = 'main'; 'consumer-clean' = 'clean' }
+        $consumers = @(foreach ($id in $cases.Keys) {
+            $entry = $prototype | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $entry.id = $id
+            $entry.repository = "https://github.com/example/$id"
+            $entry.checkoutDirectory = $id
+            $entry.defaultBranch = $cases[$id]
+            $entry | Add-Member -NotePropertyName validation -NotePropertyValue @{ entryPoint = 'scripts/Test-Repository.ps1'; timeoutMinutes = 1 }
+            $entry
+        })
+        @{
+            schemaVersion = '1.0'
+            referenceRepository = 'https://github.com/nathanmcnulty/azd-reference'
+            consumers = $consumers
+        } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath (Join-Path $jobReference 'portfolio/consumers.json')
+
+        $fixtureUrl = [uri]::new((Get-Item -LiteralPath $checkout).FullName, [UriKind]::Absolute).AbsoluteUri
+        $missingUrl = [uri]::new((Join-Path $jobRoot 'missing.git'), [UriKind]::Absolute).AbsoluteUri
+        $gitConfig = [ordered]@{
+            'protocol.allow' = 'never'
+            'protocol.file.allow' = 'always'
+            "url.$missingUrl.insteadOf" = 'https://github.com/example/consumer-unavailable'
+            "url.$fixtureUrl.insteadOf" = 'https://github.com/example/consumer-drifted'
+            "url.$fixtureUrl/.insteadOf" = 'https://github.com/example/consumer-clean'
+        }
+        $overrides = @{ GIT_TERMINAL_PROMPT = '0'; GIT_CONFIG_COUNT = [string] $gitConfig.Count }
+        $index = 0
+        foreach ($key in $gitConfig.Keys) {
+            $overrides["GIT_CONFIG_KEY_$index"] = $key
+            $overrides["GIT_CONFIG_VALUE_$index"] = $gitConfig[$key]
+            $index++
+        }
+        $saved = @{}
+        $checkoutStep = Join-Path $jobRoot 'checkouts.ps1'
+        Set-Content -LiteralPath $checkoutStep -Value @('$ErrorActionPreference = ''Stop''', $stepBodies[$stepNames[0]])
+        Push-Location -LiteralPath $jobRoot
+        try {
+            try {
+                foreach ($name in $overrides.Keys) {
+                    $saved[$name] = [Environment]::GetEnvironmentVariable($name)
+                    [Environment]::SetEnvironmentVariable($name, $overrides[$name])
+                }
+                $processPath = (Get-Process -Id $PID).Path
+                # The workflow step uses exit, so run it in a separate process.
+                $cloneLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $checkoutStep 2>&1
+                $LASTEXITCODE | Should -Be 0 -Because ($cloneLog -join [Environment]::NewLine)
+                ($cloneLog -join [Environment]::NewLine) | Should -Match 'Unable to clone ''consumer-unavailable'''
+                Test-Path -LiteralPath ./portfolio/consumer-drifted | Should -BeTrue -Because ($cloneLog -join [Environment]::NewLine)
+            }
+            finally {
+                foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+            }
+
+            Test-Path -LiteralPath ./portfolio/consumer-unavailable | Should -BeFalse
+            @(Get-ChildItem ./portfolio -Force -Filter '.drift-checkout-*').Count | Should -Be 0
+            $reportStep = Join-Path $jobRoot 'report.ps1'
+            Set-Content -LiteralPath $reportStep -Value @('$ErrorActionPreference = ''Stop''', $stepBodies[$stepNames[1]])
+            & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep
+            $LASTEXITCODE | Should -Be 0
+            $report = @(Get-Content -LiteralPath ./portfolio-status.json -Raw | ConvertFrom-Json)
+            $report.Count | Should -Be 3
+            ($report | Where-Object consumer -eq 'consumer-unavailable').state | Should -Be 'checkoutUnavailable'
+            ($report | Where-Object consumer -eq 'consumer-drifted').state | Should -Be 'drifted'
+            $healthy = $report | Where-Object consumer -eq 'consumer-clean'
+            $healthy.state | Should -Be 'current'
+            @($healthy.findings).Count | Should -Be 0 -Because "healthy findings: $($healthy.findings -join ', ')"
+            $strictStep = Join-Path $jobRoot 'audit.ps1'
+            Set-Content -LiteralPath $strictStep -Value @('$ErrorActionPreference = ''Stop''', $stepBodies[$stepNames[2]])
+            $strictLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $strictStep 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($strictLog -join [Environment]::NewLine) | Should -Match 'portfolio contains'
+            Test-Path -LiteralPath ./portfolio-status.json -PathType Leaf | Should -BeTrue
+
+            # With only a healthy checkout in scope, the same workflow audit passes.
+            $jobRegistry = Join-Path $jobReference 'portfolio/consumers.json'
+            $onlyHealthy = Get-Content -LiteralPath $jobRegistry -Raw | ConvertFrom-Json
+            $onlyHealthy.consumers = @($onlyHealthy.consumers | Where-Object id -eq 'consumer-clean')
+            $onlyHealthy | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $jobRegistry
+            & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep
+            $LASTEXITCODE | Should -Be 0
+            $finalReport = Get-Content -LiteralPath ./portfolio-status.json -Raw
+            $strictLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $strictStep 2>&1
+            $LASTEXITCODE | Should -Be 0 -Because "$finalReport`n$($strictLog -join [Environment]::NewLine)"
+
+            # A valid but empty registry must not make a missing report upload eligible.
+            $onlyHealthy.consumers = @()
+            $onlyHealthy | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $jobRegistry
+            Remove-Item -LiteralPath ./portfolio-status.json
+            $reportLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($reportLog -join [Environment]::NewLine) | Should -Match 'did not produce a JSON report'
+            Test-Path -LiteralPath ./portfolio-status.json | Should -BeFalse
+        }
+        finally {
+            Pop-Location
+        }
+    }
+
 }
