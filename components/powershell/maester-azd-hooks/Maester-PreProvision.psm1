@@ -107,7 +107,7 @@ function Invoke-MaesterPreProvision {
   # 404 -> durable Pending -> exact PUT 201 -> Created proof is unchanged.
   Initialize-MaesterInfrastructureOwnership -ProjectRoot $prepared.root -EnvironmentName $EnvironmentName `
     -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId `
-    -ResourceGroupName $prepared.resourceGroupName -RequireExisting:$preserveAccess | Out-Null
+    -ResourceGroupName $prepared.resourceGroupName -ExpectedLocation $Location -RequireExisting:$preserveAccess | Out-Null
   Write-Host 'Maester selected-target prerequisites and infrastructure ownership preflight passed.'
 }
 

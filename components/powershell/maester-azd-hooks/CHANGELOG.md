@@ -2,6 +2,7 @@
 
 ## 4.0.2 - 2026-11-29
 
+- Reject a location change on the final selected-environment read before creating an infrastructure receipt or resource group.
 - Keep deployment targets bound to a named azd environment and use ownership receipts for cleanup. This replaces the 2.2.0 snapshot-based preup and predown contract for migrated callers. Legacy snapshot-only cleanup remains unavailable under the owned lifecycle.
 
 - Require complete, typed, resource-bound pipeline permission inventories before deleting an owned Azure DevOps endpoint or repository.

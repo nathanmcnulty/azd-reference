@@ -38,6 +38,10 @@ Describe 'Maester preflight before native azd initialization (offline)' {
         $arguments[$selector + 1] | Should -BeExactly $state.EnvironmentName
         (Get-Location).Path | Should -BeExactly $state.Root
         if ($arguments[1] -eq 'get-values') {
+          if ($state.ChangeLocationAtInitialization -and $state.Events.Contains('Saved:VALIDATE_FUNCTION_ON_PROVISION')) {
+            $state.ReadsAfterWizard++
+            if ($state.ReadsAfterWizard -eq 2) { $state.Values['AZURE_LOCATION'] = 'westus' }
+          }
           return ($state.Values | ConvertTo-Json -Compress)
         }
         $state.Values[[string]$arguments[2]] = [string]$arguments[3]
@@ -98,6 +102,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
       GroupId = "/subscriptions/$subscription/resourceGroups/rg-target"; Group = $null
       ReceiptPath = Join-Path $root '.azure/target/maester-infrastructure-ownership.json'
       GetStatus = 404; CreateStatus = 201; Interactive = $true; ChangeAfterWizard = ''; ChangedValue = ''
+      ChangeLocationAtInitialization = $false; ReadsAfterWizard = 0
       NativeInitializations = 0; NativeCreates = 0; ReceiptAtNativeInit = $null
       Events = [Collections.Generic.List[string]]::new(); Prompts = [Collections.Generic.List[string]]::new()
       AzCalls = [Collections.Generic.List[string]]::new(); AzdCalls = [Collections.Generic.List[string]]::new()
@@ -447,6 +452,16 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     { Invoke-OfflineAzdUp -Parameters $parameters } | Should -Throw '*changed the selected deployment location*'
     $state.Events | Should -Contain 'Saved:MAESTER_SETUP_CLIENT_ID'
     $state.Events | Should -Not -Contain 'Saved:AZURE_TENANT_ID'
+    $state.HttpCalls.Count | Should -Be 0
+    $state.NativeInitializations | Should -Be 0
+    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+  }
+
+  It 'refuses location drift between validated wizard settings and the final named environment read' {
+    $state = $global:MaesterPreflightTest
+    $state.ChangeLocationAtInitialization = $true
+    { Invoke-OfflineAzdUp -Parameters $parameters } | Should -Throw '*location differs from the validated azd environment*'
+    $state.ReadsAfterWizard | Should -Be 2
     $state.HttpCalls.Count | Should -Be 0
     $state.NativeInitializations | Should -Be 0
     Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse

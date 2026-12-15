@@ -61,13 +61,17 @@ function Set-MaesterInfrastructureResourceGroup {
 }
 
 function Resolve-MaesterInfrastructureContext {
-  param([string]$ProjectRoot, [string]$EnvironmentName, [string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName)
+  param([string]$ProjectRoot, [string]$EnvironmentName, [string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [string]$ExpectedLocation)
   if ($EnvironmentName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw 'An explicit safe azd environment name is required.' }
   if ($SolutionName -notin @('automation-account', 'function-app', 'container-app-job', 'azure-devops')) { throw 'An exact Maester solution name is required.' }
   $root = [IO.Path]::GetFullPath($ProjectRoot)
   Assert-MaesterInfrastructurePath $root
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { throw 'The project root does not exist.' }
   $values = Get-MaesterInfrastructureEnvironment $EnvironmentName $root
+  if ($PSBoundParameters.ContainsKey('ExpectedLocation') -and
+      -not [string]::Equals($ExpectedLocation, [string]$values['AZURE_LOCATION'], [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The infrastructure location differs from the validated azd environment.'
+  }
   foreach ($field in @('AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID')) {
     $guid = [guid]::Empty
     if (-not [guid]::TryParse([string]$values[$field], [ref]$guid) -or $guid -eq [guid]::Empty) { throw "The selected environment requires $field." }
@@ -231,7 +235,7 @@ function Initialize-MaesterInfrastructureOwnership {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
     [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
-    [switch]$RequireExisting)
+    [ValidateNotNullOrEmpty()][string]$ExpectedLocation, [switch]$RequireExisting)
   $targetParameters = @{} + $PSBoundParameters
   $targetParameters.Remove('RequireExisting')
   $context = Resolve-MaesterInfrastructureContext @targetParameters
