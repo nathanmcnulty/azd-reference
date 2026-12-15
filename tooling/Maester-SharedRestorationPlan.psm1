@@ -11,9 +11,22 @@ function Get-SharedHash {
   param($Value)
   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes((ConvertTo-SharedCanonicalJson $Value)))).ToLowerInvariant()
 }
+function Test-SharedCanonicalEquality {
+  param($Left, $Right)
+  return [string]::Equals((ConvertTo-SharedCanonicalJson $Left),
+    (ConvertTo-SharedCanonicalJson $Right), [StringComparison]::Ordinal)
+}
+
 function Assert-SharedFieldSet {
-  param($Value, [string[]]$Fields)
-  & $script:SharedJournalModule { param($v,$f) Assert-MaesterJournalFields $v $f $f 'shared restoration evidence' } $Value $Fields
+  param($Value, [string[]]$Fields, [string[]]$OptionalFields = @())
+  if ($Value -isnot [Collections.IDictionary]) { throw 'Shared restoration evidence must be a field map.' }
+  $allowed = @($Fields + $OptionalFields)
+  foreach ($key in $Value.Keys) {
+    if ($key -isnot [string] -or -not $allowed.Contains($key)) { throw 'Shared restoration evidence contains an unsupported field.' }
+  }
+  foreach ($key in $Fields) {
+    if (-not $Value.Contains($key)) { throw "Shared restoration evidence is missing '$key'." }
+  }
 }
 function Assert-SharedTime {
   param($Value)
@@ -56,31 +69,55 @@ function Get-MaesterSharedRestorationPlan {
   )
   $ErrorActionPreference = 'Stop'
   # Validate without opening a journal session or creating lock/checkpoint files.
+  if (-not $Journal.Contains('schemaVersion') -or $Journal.schemaVersion -isnot [string] -or
+      -not [string]::Equals($Journal.schemaVersion, '1.0', [StringComparison]::Ordinal)) {
+    throw 'Unsupported ownership journal schema version.'
+  }
   & $script:SharedJournalModule { param($j,$b) Assert-MaesterJournalDocument $j $b } $Journal $Binding
+  if (-not (Test-SharedCanonicalEquality $Journal.binding $Binding)) {
+    throw 'Ownership journal binding does not match the exact selected deployment.'
+  }
   Assert-SharedFieldSet $Protection @('applicationObjectIds','appIds','servicePrincipalIds')
   foreach ($field in $Protection.Keys) {
     if ($Protection[$field] -isnot [Collections.IList] -or $Protection[$field].Count -gt 128) { throw 'Protected identities must be bounded explicit arrays.' }
     foreach ($id in $Protection[$field]) { & $script:SharedJournalModule { param($v) Assert-MaesterJournalGuid $v } $id }
   }
   Assert-SharedFieldSet $Evidence @('schemaVersion','binding','journalHash','observations')
-  if ($Evidence.schemaVersion -cne '1.0' -or (ConvertTo-SharedCanonicalJson $Evidence.binding) -cne (ConvertTo-SharedCanonicalJson $Binding)) { throw 'Shared restoration evidence has a different schema or binding.' }
-  if ($Evidence.journalHash -cne (Get-SharedHash $Journal)) { throw 'Shared restoration evidence does not bind the exact journal.' }
+  if ($Evidence.schemaVersion -isnot [string] -or
+      -not [string]::Equals($Evidence.schemaVersion, '1.0', [StringComparison]::Ordinal) -or
+      -not (Test-SharedCanonicalEquality $Evidence.binding $Binding)) {
+    throw 'Shared restoration evidence has a different schema or binding.'
+  }
+  if ($Evidence.journalHash -isnot [string] -or $Evidence.journalHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+      -not [string]::Equals($Evidence.journalHash, (Get-SharedHash $Journal), [StringComparison]::Ordinal)) {
+    throw 'Shared restoration evidence does not bind the exact journal.'
+  }
   if ($Evidence.observations -isnot [Collections.IList] -or $Evidence.observations.Count -gt 512) { throw 'Shared restoration observations must be a bounded array.' }
   if ([Text.Encoding]::UTF8.GetByteCount((ConvertTo-SharedCanonicalJson $Evidence)) -gt 1048576) { throw 'Shared restoration evidence exceeds its size limit.' }
+  $supportedKinds = @('ApplicationConfiguration','OAuth2PermissionGrant')
   $observations = @{}
   foreach ($observation in $Evidence.observations) {
-    & $script:SharedJournalModule { param($v) Assert-MaesterJournalFields $v @('operationId','observedUtc','state','expected','exactIds','values','principalId') @('operationId','observedUtc','state','expected','exactIds','values') 'shared restoration observation' } $observation
+    Assert-SharedFieldSet $observation @('operationId','observedUtc','state','expected','exactIds','values') @('principalId')
     & $script:SharedJournalModule { param($v) Assert-MaesterJournalGuid $v } $observation.operationId
     if ($observations.ContainsKey($observation.operationId)) { throw 'Duplicate shared restoration observations are ambiguous.' }
     $record = @($Journal.records | Where-Object operationId -CEQ $observation.operationId)
-    if ($record.Count -ne 1 -or $record[0].kind -cnotin @('ApplicationConfiguration','OAuth2PermissionGrant') -or $record[0].ownership -cne 'Mutation') { throw 'Observation does not name one supported shared mutation.' }
+    if ($record.Count -ne 1 -or -not $supportedKinds.Contains($record[0].kind) -or
+        $record[0].ownership -isnot [string] -or
+        -not [string]::Equals($record[0].ownership, 'Mutation', [StringComparison]::Ordinal)) {
+      throw 'Observation does not name one supported shared mutation.'
+    }
     $record = $record[0]
     if ($record.kind -ceq 'OAuth2PermissionGrant') {
       if (-not $observation.Contains('principalId')) { throw 'OAuth observations require the explicit provider principalId, including null.' }
       if ($record.expected.consentType -ceq 'AllPrincipals' -and $null -ne $observation.principalId) { throw 'AllPrincipals observation has a conflicting principal identity.' }
     } elseif ($observation.Contains('principalId')) { throw 'Application observations cannot include a grant principal.' }
-    if ((ConvertTo-SharedCanonicalJson $observation.expected) -cne (ConvertTo-SharedCanonicalJson $record.expected) -or (ConvertTo-SharedCanonicalJson $observation.exactIds) -cne (ConvertTo-SharedCanonicalJson $record.exactIds)) { throw 'Observed provider identity differs from the exact receipt.' }
-    if ($observation.state -cnotin @('present','absent','unknown')) { throw 'Unsupported shared restoration observation state.' }
+    if (-not (Test-SharedCanonicalEquality $observation.expected $record.expected) -or
+        -not (Test-SharedCanonicalEquality $observation.exactIds $record.exactIds)) {
+      throw 'Observed provider identity differs from the exact receipt.'
+    }
+    if ($observation.state -isnot [string] -or -not @('present','absent','unknown').Contains($observation.state)) {
+      throw 'Unsupported shared restoration observation state.'
+    }
     $observed = Assert-SharedTime $observation.observedUtc
     if ($observed -gt $Now) { throw 'Future shared restoration observations are invalid.' }
     if ($observation.state -ceq 'present') { Assert-SharedValueSet $observation.values $Binding $record.kind }
@@ -89,11 +126,16 @@ function Get-MaesterSharedRestorationPlan {
   }
   $results = [Collections.Generic.List[object]]::new()
   foreach ($record in $Journal.records) {
-    if ($record.ownership -cne 'Mutation' -or $null -ne $record.coveredByOperationId) { continue }
+    if ($record.ownership -isnot [string] -or
+        -not [string]::Equals($record.ownership, 'Mutation', [StringComparison]::Ordinal) -or
+        $null -ne $record.coveredByOperationId) { continue }
     $reason = ''; $status = 'blocked'
-    if ($record.kind -cnotin @('ApplicationConfiguration','OAuth2PermissionGrant')) { $reason = 'unsupportedKind' }
-    elseif ($record.state -cne 'applied') { $reason = 'receiptNotApplied' }
-    elseif ($record.kind -ceq 'OAuth2PermissionGrant' -and ($record.expected.consentType -cne 'AllPrincipals' -or $record.expected.Contains('principalId'))) { $reason = 'principalConsentUnsupported' }
+    if (-not $supportedKinds.Contains($record.kind)) { $reason = 'unsupportedKind' }
+    elseif ($record.state -isnot [string] -or
+        -not [string]::Equals($record.state, 'applied', [StringComparison]::Ordinal)) { $reason = 'receiptNotApplied' }
+    elseif ($record.kind -ceq 'OAuth2PermissionGrant' -and
+        (-not [string]::Equals($record.expected.consentType, 'AllPrincipals', [StringComparison]::Ordinal) -or
+          $record.expected.Contains('principalId'))) { $reason = 'principalConsentUnsupported' }
     else {
       # Any repeated target is a generation boundary, even if earlier records are
       # terminal or have different keys. Never infer an undo chain by timestamps.
@@ -138,8 +180,8 @@ function Get-MaesterSharedRestorationPlan {
           $before = ConvertTo-SharedCanonicalJson $record.before
           $after = ConvertTo-SharedCanonicalJson $record.after
           $current = ConvertTo-SharedCanonicalJson $observation.values
-          if ($current -ceq $before) { $status = 'alreadyAtBefore'; $reason = 'noWriteNeededNotRestoreProof' }
-          elseif ($current -ceq $after) { $status = 'reviewCandidate'; $reason = 'capturedAfterStateMatches' }
+          if ([string]::Equals($current, $before, [StringComparison]::Ordinal)) { $status = 'alreadyAtBefore'; $reason = 'noWriteNeededNotRestoreProof' }
+          elseif ([string]::Equals($current, $after, [StringComparison]::Ordinal)) { $status = 'reviewCandidate'; $reason = 'capturedAfterStateMatches' }
           else { $reason = 'concurrentChangeConflict' }
         }
       }

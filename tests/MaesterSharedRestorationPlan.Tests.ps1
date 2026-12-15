@@ -76,6 +76,47 @@ Describe 'Offline shared mutation concurrency contract' {
     $evidence.journalHash='b'*64; {Get-TestPlan} | Should -Throw '*exact journal*'
     Update-TestEvidence; $evidence.binding.environmentName='other'; {Get-TestPlan} | Should -Throw '*binding*'
   }
+  It 'rejects non-scalar evidence schema versions and journal hashes' -ForEach @(
+    @{ field = 'schemaVersion'; value = @(); message = '*schema or binding*' }
+    @{ field = 'schemaVersion'; value = @('1.0'); message = '*schema or binding*' }
+    @{ field = 'journalHash'; value = @(); message = '*exact journal*' }
+  ) {
+    if ($field -eq 'journalHash') { $record.updatedUtc = $now.AddMinutes(-3).ToString('o') }
+    $evidence[$field] = $value
+    { Get-TestPlan } | Should -Throw $message
+  }
+
+  It 'rejects non-scalar journal versions even when the evidence hashes the supplied journal' {
+    $journal.schemaVersion = @()
+    Update-TestEvidence
+    { Get-TestPlan } | Should -Throw '*journal schema*'
+  }
+
+  It 'rejects ordinal differences in the selected environment, journal hash and exact provider identity' -ForEach @(
+    @{ field = 'environment'; message = '*schema or binding*' }
+    @{ field = 'journal'; message = '*exact journal*' }
+    @{ field = 'provider'; message = '*exact receipt*' }
+  ) {
+    $softHyphen = [char]0x00ad
+    switch ($field) {
+      'environment' { $evidence.binding.environmentName = $evidence.binding.environmentName.Insert(1, $softHyphen) }
+      'journal' { $evidence.journalHash = $evidence.journalHash.Insert(1, $softHyphen) }
+      'provider' { $evidence.observations[0].exactIds.applicationObjectId = $record.expected.applicationObjectId.Insert(1, $softHyphen) }
+    }
+    { Get-TestPlan } | Should -Throw $message
+  }
+
+  It 'treats a soft-hyphen difference in an otherwise identical provider value as a concurrent change' {
+    $evidence.observations[0].values.redirectUris[0] += [char]0x00ad
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'concurrentChangeConflict'
+  }
+
+  It 'does not classify a culture-equivalent journal state as applied' {
+    $record.state = $record.state.Insert(2, [char]0x00ad)
+    Update-TestEvidence
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'receiptNotApplied'
+  }
+
   It 'rejects conflicting exact provider IDs and tuple values' {
     $evidence.observations[0].exactIds.applicationObjectId='77777777-7777-4777-8777-777777777777'; {Get-TestPlan} | Should -Throw '*identity*'
     Update-TestEvidence; $evidence.observations[0].expected.appId='77777777-7777-4777-8777-777777777777'; {Get-TestPlan} | Should -Throw '*identity*'
