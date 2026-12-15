@@ -163,6 +163,12 @@ updated automatically. Synchronize an independently reviewed immutable revision,
 then review each consumer's propagation before building or deploying a package.
 The security host component is unchanged.
 
+Use a reviewed immutable 2.0.1 revision to update a consumer pinned to the
+earlier 2.0.0 pilot. The merged Reference source changed managed files while
+retaining the 2.0.0 version. The component synchronizer rejects that
+same-version replacement. Version 2.0.1 identifies the merged managed bytes
+without changing the invocation contract.
+
 Hosted `security-bundle.json` now has `schemaVersion: "2.0"`; every solution entry
 also declares `runnerContractVersion: "2.0"`. The committed source configuration
 must include both. Its runner must explicitly declare `InvocationContext` in its
