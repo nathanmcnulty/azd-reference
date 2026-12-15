@@ -1,0 +1,105 @@
+# Maester ownership recovery and lifecycle reset
+
+This design addresses [Reference #135](https://github.com/nathanmcnulty/azd-reference/issues/135).
+The starting point is the dedicated resource-group lifecycle in
+[#164](https://github.com/nathanmcnulty/azd-reference/pull/164) and the exact
+environment identity checks in [#180](https://github.com/nathanmcnulty/azd-reference/pull/180).
+Implementation requires an agreed immutable lifecycle revision and compatible
+host callers. The recovery and reset paths below are proposals.
+
+## Evidence and identity
+
+Bind the review to the original cloud, tenant, subscription, azd environment,
+solution, exact ARM resource-group ID, and recorded ownership ID. Use ordinal
+comparison for the named azd environment. Compare ARM IDs under the provider's
+case rules and verify each ID within the bound scope. Keep the source revision,
+infrastructure source digest, and relevant receipt digests in the review.
+A change to an existing receipt's bound target is a conflict.
+
+Preserve the original infrastructure ownership receipt and setup journal
+before recording recovery evidence. Retain partial IDs, response status,
+operation correlation, and checkpoint failures as observations. Names, tags,
+deployment output, Activity Log events, and later reads may locate an object.
+Creation proof requires evidence of the original exact operation and response.
+An unverified response or a durable Pending receipt leaves ownership unresolved.
+
+Read the selected ARM subscription freshly and verify the exact tenant,
+subscription, and Enabled state. Use explicit selectors for subsequent
+provider reads. Read exact objects and complete scoped inventories for
+ownership, dependency, and absence decisions, including required pagination.
+An exact, documented provider not-found result can establish absence for
+that check. Authentication and authorization failures, timeouts, redirection,
+incomplete results, and unknown responses leave the decision unresolved.
+
+Keep the original administrator setup client and access group external and
+protected. If recovery uses another verified setup client, protect both
+identities independently. Keep reused and shared objects and their unrelated
+assignments out of owned cleanup. Shared-state restoration is tracked separately
+under [Reference #136](https://github.com/nathanmcnulty/azd-reference/issues/136).
+
+## Recovery decisions
+
+| Starting state | Review outcome | Evidence required before any later action |
+| --- | --- | --- |
+| Legacy or reused resource group, or a lost receipt | Record an unowned target and preserve it. Offer read-only inventory or a separate dedicated deployment. | A separately approved adoption mode would need exact object IDs, explicit administrative authority for those IDs, and a reviewed inventory of what stays shared. Record explicit adoption separately from created ownership. The group, setup client, and unrelated children stay outside automatic down. |
+| Pending create, lost or malformed response, or a known partial ID | Keep Pending and record current observations independently. A fresh absence result may inform the review while the write outcome remains uncertain. | Verify the exact original operation and its matching create response before classifying the group as created. Without that proof, keep the original intent unresolved. An operator may request an independently approved action against an exact object. Any removal, adoption, or replay requires its own review and authority. |
+| Proven created group with interrupted provisioning or incomplete inventory | Preserve the creation receipt and old inventory. Keep later discoveries unclassified until reconciled. | Verify the same group incarnation and source hash. Obtain a complete exact inventory and reconcile each object to reviewed infrastructure declarations and recorded setup outcomes under the lifecycle lock. Unknown or unrelated resources, locks, or setup records block a removal plan. |
+| Completed down followed by reprovision of the same named environment | Review a successor generation while retaining the terminal predecessor. | Verify that the exact old group and owned external objects are absent, no pending write or unresolved shared mutation remains, and preserved objects still match the expected boundary. Recheck the selected environment and get explicit approval for the successor. The next up must prove exact group absence and retain the exact create response for that incarnation. A create-or-update response other than the expected 201 does not establish created ownership. |
+
+## Review and approval contract
+
+A review accepts immutable receipt snapshots, exact identities, and captured
+provider observations. Return a bounded decision per target with a reason,
+evidence digest, and an explicit status such as blocked, no write needed, or
+action approval required. The review operates offline and carries no write
+authority. Keep raw provider values and operational identities in protected
+evidence. Never include credentials in a review result or receipt.
+
+A future executor must bind each approval to one action, exact targets, the
+selected operator and tenant, predecessor and plan digests, and a finite
+approval window. Re-read authoritative provider state immediately before the
+approved action. Reject changes to identity, incarnation, inventory, source, or
+approval. If the provider cannot enforce the necessary conditional mutation
+for a shared or concurrently editable target, keep that action blocked.
+Approvals for reset, unlock, removal, and adoption are independent.
+
+Write a Pending action record under the lifecycle lock before an approved
+write. Preserve it if the process exits, the response is lost, or checkpoint
+persistence fails. Reconciliation after an unknown write begins with read-only
+verification. Cancellation before admission leaves provider state unchanged.
+Cancellation after submission preserves the durable intent.
+
+For reset, create a successor record with a new generation ID and immutable
+references to the predecessor's terminal receipts. Switch the active generation
+only after preserving and verifying the predecessor under the same lifecycle
+lock used by setup and cleanup. A repeat with the same approved plan can read
+back the existing successor without issuing another create. A stale approval,
+competing successor, or interrupted pointer update requires reconciliation.
+Old evidence stays in the validation path. The storage layout and migration
+need implementation review.
+
+## Acceptance evidence
+
+The initial lifecycle draft has negative tests for pending create responses,
+lost checkpoints, wrong returned IDs, mismatched source hashes, unrecorded
+children, stale approvals, provider timeouts, cancellation, and repeat cleanup.
+Those tests cover rejection on existing paths. Recovery and same-environment
+reset need their own tests.
+
+Before enabling either path, test the actual entrypoint with forged or missing
+receipts, partial IDs, uncertain outcomes, incomplete inventory pages,
+cross-tenant retargeting, protected identities, stale approvals, and competing
+generations. Exercise cancellation and restart before and after every durable
+checkpoint and action boundary. Confirm review runs without provider mutation,
+uncertain writes are preserved without replay, repeat review is idempotent,
+and predecessor receipts remain byte-identical after a reset. Run the suite
+with PowerShell 7.6+ and Pester 6.2.0 and independently review both rejection
+cases and successful controls.
+
+Native qualification needs an explicitly approved disposable target, operator,
+immutable artifact, action, and cleanup owner. Capture before and after
+authoritative inventories and retain failed and canceled attempts. The result
+must show the supported recovery path, preserved shared resources and setup
+client, and retained evidence through repetition. Record any manual lab cleanup
+separately from the qualification result. Reference #135 remains open until
+the required evidence exists.
