@@ -141,9 +141,9 @@ function Assert-MaesterInfrastructureReceipt {
   foreach ($field in @('preexistenceStatus', 'createStatus')) {
     if ($Receipt[$field] -isnot [int] -and $Receipt[$field] -isnot [long]) { throw 'Infrastructure receipt HTTP status must be an integer.' }
   }
+  $expectedCreateStatus = if ($Receipt.state -ceq 'Pending') { 0 } else { 201 }
   if ($Receipt.schemaVersion -ne 1 -or -not @('Pending', 'Created', 'Ready').Contains($Receipt.state) -or
-      $Receipt.preexistenceStatus -ne 404 -or $Receipt.createStatus -notin @(0, 201) -or
-      ($Receipt.state -ne 'Pending' -and $Receipt.createStatus -ne 201) -or
+      $Receipt.preexistenceStatus -ne 404 -or $Receipt.createStatus -ne $expectedCreateStatus -or
       $Receipt.ownershipId -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
       $Receipt.sourceHash -cnotmatch '^[0-9a-f]{64}$' -or $Receipt.createdAt -isnot [string]) { throw 'Infrastructure ownership proof is malformed or incomplete.' }
   Assert-MaesterInfrastructureFields $Receipt.binding @('environmentName', 'solutionName', 'tenantId', 'subscriptionId', 'resourceGroupId')
@@ -179,6 +179,7 @@ function Read-MaesterInfrastructureReceipt {
   $json = [IO.File]::ReadAllText($Session.path)
   $document = [Text.Json.JsonDocument]::Parse($json)
   try {
+    if ($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'Infrastructure receipt must be a JSON object.' }
     function Assert-UniqueKeys($Element) {
       if ($Element.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
         $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -190,7 +191,7 @@ function Read-MaesterInfrastructureReceipt {
     }
     Assert-UniqueKeys $document.RootElement
   } finally { $document.Dispose() }
-  $receipt = ConvertFrom-Json -InputObject $json -AsHashtable -DateKind String -Depth 12 -ErrorAction Stop
+  $receipt = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String -Depth 12 -ErrorAction Stop
   Assert-MaesterInfrastructureReceipt $receipt $Session.context
   return $receipt
 }
@@ -229,8 +230,9 @@ function Invoke-MaesterInfrastructureArm {
     catch { throw 'ARM infrastructure request outcome is unknown; ownership remains unresolved. Inspect the exact target before retrying.' }
     $value = $null
     if (-not [string]::IsNullOrWhiteSpace($response.Content)) {
-      try { $value = ConvertFrom-Json -InputObject $response.Content -AsHashtable -ErrorAction Stop }
+      try { $value = ConvertFrom-Json -InputObject $response.Content -AsHashtable -NoEnumerate -ErrorAction Stop }
       catch { throw 'ARM infrastructure response is malformed; ownership remains unresolved.' }
+      if ($value -isnot [Collections.IDictionary]) { throw 'ARM infrastructure response must be a JSON object; ownership remains unresolved.' }
     }
     return @{ StatusCode = [int]$response.StatusCode; Value = $value }
   } finally { $token = $null }

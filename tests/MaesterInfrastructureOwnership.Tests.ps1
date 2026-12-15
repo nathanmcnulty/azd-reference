@@ -372,6 +372,37 @@ Describe 'Fresh dedicated resource-group ownership' {
     (Get-Content -LiteralPath $receiptPath -Raw) | Should -BeExactly $before
   }
 
+  It 'rejects a raw array-wrapped receipt before any ARM reads' {
+    Complete-TestInfrastructure
+    $raw = '[' + (Get-Content -LiteralPath $receiptPath -Raw).Trim() + ']'
+    [IO.File]::WriteAllText($receiptPath, $raw)
+    $global:InfrastructureTestState.Requests.Clear()
+
+    $result = Test-MaesterInfrastructureOwnership @parameters
+
+    $result.SafeToDelete | Should -BeFalse
+    $result.SafeToUnlock | Should -BeFalse
+    $result.BlockingReason | Should -Match 'receipt.*JSON object'
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    [IO.File]::ReadAllText($receiptPath) | Should -BeExactly $raw
+  }
+
+  It 'rejects a Pending receipt paired with a claimed 201 create status' {
+    $global:InfrastructureTestState.CreateThrow = $true
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*Synthetic timeout*'
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    $receipt.state | Should -BeExactly 'Pending'
+    $receipt.createStatus = 201
+    $receipt | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $receiptPath
+    $before = Get-Content -LiteralPath $receiptPath -Raw
+    $global:InfrastructureTestState.Requests.Clear()
+
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*ownership proof is malformed*'
+
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    (Get-Content -LiteralPath $receiptPath -Raw) | Should -BeExactly $before
+  }
+
   It 'retains Pending when the create response uses array-valued ownership proof' {
     $global:InfrastructureTestState.ArrayCreateId = $true
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*did not return exact 201 Created proof*'
@@ -420,6 +451,52 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
       }
     }
   }
+  It 'requires an object root in the raw HTTP 201 create proof, preserving Pending for an array' -ForEach @(
+    @{ Wrap = $false }, @{ Wrap = $true }
+  ) {
+    $project = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item (Join-Path $project 'infra') -ItemType Directory -Force | Out-Null
+    Set-Content (Join-Path $project 'infra/main.bicep') "targetScope = 'resourceGroup'"
+    $script:rawReceiptPath = Join-Path $project '.azure/fresh/maester-infrastructure-ownership.json'
+    $script:rawCreateContext = @{
+      root = $project
+      resourceGroupName = 'rg-fresh'
+      values = @{ AZURE_LOCATION = 'eastus2' }
+      binding = [ordered]@{
+        environmentName = 'fresh'; solutionName = 'function-app'
+        tenantId = '22222222-2222-4222-8222-222222222222'
+        subscriptionId = '11111111-1111-4111-8111-111111111111'
+        resourceGroupId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-fresh'
+      }
+    }
+    $script:wrapCreateJson = $Wrap
+    Mock Resolve-MaesterInfrastructureContext -ModuleName Maester-InfrastructureOwnership { $script:rawCreateContext }
+    Mock Set-MaesterInfrastructureResourceGroup -ModuleName Maester-InfrastructureOwnership {}
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'GET' } {
+      @{ StatusCode = 404; Content = '' }
+    }
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'PUT' } {
+      $pending = Get-Content -LiteralPath $script:rawReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+      if ($pending.state -cne 'Pending' -or $pending.createStatus -ne 0) { throw 'Expected durable Pending checkpoint.' }
+      $request = $Body | ConvertFrom-Json -AsHashtable
+      $content = @{ id = $script:rawCreateContext.binding.resourceGroupId; tags = $request.tags } | ConvertTo-Json -Compress
+      if ($script:wrapCreateJson) { $content = '[' + $content + ']' }
+      @{ StatusCode = 201; Content = $content }
+    }
+
+    if ($Wrap) {
+      { Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app } |
+        Should -Throw '*ARM infrastructure response must be a JSON object*'
+    } else {
+      (Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app).Owned | Should -BeTrue
+    }
+
+    $receipt = Get-Content -LiteralPath $script:rawReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    $receipt.state | Should -BeExactly $(if ($Wrap) { 'Pending' } else { 'Created' })
+    $receipt.createStatus | Should -Be $(if ($Wrap) { 0 } else { 201 })
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
+  }
+
   It 'rejects malformed JSON, transport uncertainty, or missing token without exposing credentials' -ForEach @(
     @{ failure = 'json' }, @{ failure = 'transport' }, @{ failure = 'token' }
   ) {
