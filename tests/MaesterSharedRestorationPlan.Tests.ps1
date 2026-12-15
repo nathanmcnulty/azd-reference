@@ -194,6 +194,42 @@ Describe 'Offline shared mutation concurrency contract' {
     $evidence.observations[0].principalId='77777777-7777-4777-8777-777777777777'; {Get-TestPlan} | Should -Throw '*conflicting principal*'
     $evidence.observations[0].Remove('principalId'); {Get-TestPlan} | Should -Throw '*explicit provider principalId*'
   }
+  It 'checks the complete OAuth grant tuple when <relationship> is protected' -ForEach @(
+    @{ relationship = 'clientId'; expectedStatus = 'blocked'; expectedReason = 'protectedIdentity' }
+    @{ relationship = 'resourceId'; expectedStatus = 'blocked'; expectedReason = 'protectedIdentity' }
+    @{ relationship = 'an unrelated principal'; expectedStatus = 'reviewCandidate'; expectedReason = 'capturedAfterStateMatches' }
+  ) {
+    $record.kind = 'OAuth2PermissionGrant'
+    $record.key = 'grant:protection'
+    $record.expected = @{
+      clientId = '55555555-5555-4555-8555-555555555555'
+      resourceId = '66666666-6666-4666-8666-666666666666'
+      consentType = 'AllPrincipals'
+    }
+    $record.exactIds = @{ grantId = 'opaque-grant-id' }
+    $record.before = @{ scopes = @('User.Read') }
+    $record.after = @{ scopes = @('User.Read', 'Group.Read.All') }
+    $evidence.observations[0].principalId = $null
+    $evidence.observations[0].values = Copy-TestValue $record.after
+    Update-TestEvidence
+
+    $protectedPrincipal = if ($record.expected.ContainsKey($relationship)) {
+      $record.expected[$relationship]
+    } else { '77777777-7777-4777-8777-777777777777' }
+    $protection.servicePrincipalIds = @($protectedPrincipal)
+    $original = ConvertTo-Json -InputObject $journal -Depth 16 -Compress
+    $plan = Get-TestPlan
+
+    $plan.operations[0].status | Should -BeExactly $expectedStatus
+    $plan.operations[0].reason | Should -BeExactly $expectedReason
+    $plan.executable | Should -BeFalse
+    $plan.authoritativeProviderRead | Should -BeFalse
+    foreach ($field in @('mutationAllowed','deletionAllowed','adoptionAllowed')) {
+      $plan.operations[0][$field] | Should -BeFalse
+    }
+    (ConvertTo-Json -InputObject $journal -Depth 16 -Compress) | Should -BeExactly $original
+  }
+
   It 'does not call provider commands or mutate journal files' {
     $scriptText=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../tooling/Maester-SharedRestorationPlan.psm1') -Raw
     $scriptText | Should -Not -Match '\b(?:Invoke-MgGraphRequest|Invoke-RestMethod|Invoke-WebRequest|Open-MaesterOwnershipJournal|Start-MaesterOwnedOperation|Set-MaesterOwnedOperationState|Set-Content|Out-File)\b'

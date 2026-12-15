@@ -154,9 +154,10 @@ function Get-MaesterSharedRestorationPlan {
           $other.expected.resourceId -ceq $record.expected.resourceId -and
           $other.expected.consentType -ceq $record.expected.consentType)
       })
+      # Both sides of an OAuth grant are service-principal identities.
       $protected = $false
       foreach ($values in @($record.expected,$record.exactIds)) {
-        foreach ($field in @('appId','applicationObjectId','servicePrincipalId','clientId')) {
+        foreach ($field in @('appId','applicationObjectId','servicePrincipalId','clientId','resourceId')) {
           if (-not $values.Contains($field)) { continue }
           $id = $values[$field]
           if ($id -ceq $Binding.setupClientId -or $id -cin $Protection.appIds -or $id -cin $Protection.applicationObjectIds -or $id -cin $Protection.servicePrincipalIds) { $protected = $true }
