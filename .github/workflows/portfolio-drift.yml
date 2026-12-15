@@ -69,9 +69,9 @@ jobs:
         id: report
         shell: pwsh
         run: |
-          ./portfolio/azd-reference/tooling/Get-AzdPortfolioStatus.ps1 `
-            -PortfolioRoot ./portfolio `
-            -AsJson | Set-Content -LiteralPath ./portfolio-status.json -Encoding utf8NoBOM
+          $report = ./portfolio/azd-reference/tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot ./portfolio -AsJson
+          if ([string]::IsNullOrWhiteSpace($report)) { throw 'The portfolio audit did not produce a JSON report.' }
+          Set-Content -LiteralPath ./portfolio-status.json -Value $report -Encoding utf8NoBOM -ErrorAction Stop
           # The JSON can validly report a native Git metadata lookup failure.
           exit 0
 

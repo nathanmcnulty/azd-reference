@@ -349,6 +349,15 @@ updates:
             $finalReport = Get-Content -LiteralPath ./portfolio-status.json -Raw
             $strictLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $strictStep 2>&1
             $LASTEXITCODE | Should -Be 0 -Because "$finalReport`n$($strictLog -join [Environment]::NewLine)"
+
+            # A valid but empty registry must not make a missing report upload eligible.
+            $onlyHealthy.consumers = @()
+            $onlyHealthy | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $jobRegistry
+            Remove-Item -LiteralPath ./portfolio-status.json
+            $reportLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($reportLog -join [Environment]::NewLine) | Should -Match 'did not produce a JSON report'
+            Test-Path -LiteralPath ./portfolio-status.json | Should -BeFalse
         }
         finally {
             Pop-Location
