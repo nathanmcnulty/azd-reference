@@ -94,7 +94,7 @@ function Assert-MaesterJournalFields {
   param($Value, [string[]]$Allowed, [string[]]$Required = @(), [string]$Label = 'object')
   if ($Value -isnot [System.Collections.IDictionary]) { throw "Ownership journal $Label must be a field map." }
   foreach ($key in $Value.Keys) {
-    if ($key -isnot [string] -or $key -cnotin $Allowed) { throw "Ownership journal $Label contains an unsupported field." }
+    if ($key -isnot [string] -or -not $Allowed.Contains($key)) { throw "Ownership journal $Label contains an unsupported field." }
   }
   foreach ($key in $Required) {
     if (-not $Value.Contains($key)) { throw "Ownership journal $Label is missing '$key'." }
@@ -103,7 +103,7 @@ function Assert-MaesterJournalFields {
 
 function Assert-MaesterJournalGuid {
   param($Value)
-  if ($Value -isnot [string] -or $Value -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or $Value -eq [guid]::Empty.ToString()) {
+  if ($Value -isnot [string] -or $Value -cnotmatch '\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z' -or $Value -eq [guid]::Empty.ToString()) {
     throw 'Ownership journal requires a nonempty lowercase GUID.'
   }
 }
@@ -115,7 +115,7 @@ function Copy-MaesterJournalInput {
     if ($item -is [System.Collections.IDictionary]) {
       foreach ($key in @($item.Keys)) {
         $value = $item[$key]
-        if ($value -is [string] -and $key -cmatch '(?:Id|^appId)$' -and $value -match '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { $item[$key] = $value.ToLowerInvariant() }
+        if ($value -is [string] -and $key -cmatch '(?:Id|^appId)$' -and $value -match '\A[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\z') { $item[$key] = $value.ToLowerInvariant() }
         elseif ($value -is [string] -and $value -cmatch '^/subscriptions/([0-9a-fA-F-]{36})(/|$)') { $item[$key] = $value.Replace($Matches[1], $Matches[1].ToLowerInvariant()) }
         else { ConvertTo-NormalizedJournalIdentifiers $value }
       }
@@ -146,7 +146,7 @@ function Assert-MaesterJournalBinding {
   Assert-MaesterJournalFields $Binding @($script:JournalBindingFields + $script:JournalOptionalBindingFields) $script:JournalBindingFields 'binding'
   foreach ($field in @('tenantId', 'subscriptionId', 'setupClientId')) { Assert-MaesterJournalGuid $Binding[$field] }
   foreach ($field in @('environmentName', 'solutionName')) {
-    if ($Binding[$field] -isnot [string] -or $Binding[$field] -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw "Ownership journal has an unsafe $field." }
+    if ($Binding[$field] -isnot [string] -or $Binding[$field] -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z') { throw "Ownership journal has an unsafe $field." }
   }
   Assert-MaesterJournalArmId $Binding.resourceGroupId $Binding.subscriptionId -ResourceGroupOnly
   foreach ($field in $script:JournalOptionalBindingFields) {
@@ -253,7 +253,7 @@ function Assert-MaesterJournalMetadataValue {
   if ($Name -cin $guidFields) { Assert-MaesterJournalGuid $Value; return }
   if ($Name -cin $armFields) { Assert-MaesterJournalArmId $Value $subscription; return }
   if ($Name -cin @('resourceId', 'roleDefinitionId')) {
-    if ($Name -ceq 'resourceId' -and $Kind -ceq 'AdoPipelineAuthorization' -and $Value -is [string] -and $Value -cmatch '^([0-9a-f-]{36})\.([0-9a-f-]{36})$') {
+    if ($Name -ceq 'resourceId' -and $Kind -ceq 'AdoPipelineAuthorization' -and $Value -is [string] -and $Value -cmatch '\A([0-9a-f-]{36})\.([0-9a-f-]{36})\z') {
       Assert-MaesterJournalGuid $Matches[1]
       Assert-MaesterJournalGuid $Matches[2]
       return
@@ -271,15 +271,15 @@ function Assert-MaesterJournalMetadataValue {
   if ($Name -cin @('assignmentId', 'grantId', 'federatedCredentialId')) {
     # Conservative accepted representation, not a claim that Graph documents a
     # universal ID charset. Provider handlers must still EscapeDataString IDs.
-    if ($Value -isnot [string] -or $Value -cnotmatch '^[A-Za-z0-9_~.-]{1,512}$' -or $Value -cin @('.', '..')) { throw 'Ownership journal has an unsafe opaque provider ID.' }
+    if ($Value -isnot [string] -or $Value -cnotmatch '\A[A-Za-z0-9_~.-]{1,512}\z' -or $Value -cin @('.', '..')) { throw 'Ownership journal has an unsafe opaque provider ID.' }
     return
   }
   if ($Name -ceq 'exchangeRoleAssignmentId') {
-    if ($Value -isnot [string] -or $Value -cnotmatch '^[A-Za-z0-9][A-Za-z0-9 _.@:/\\-]{0,511}$') { throw 'Ownership journal has an unsafe Exchange assignment identity.' }
+    if ($Value -isnot [string] -or $Value -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 _.@:/\\-]{0,511}\z') { throw 'Ownership journal has an unsafe Exchange assignment identity.' }
     return
   }
   if ($Name -cin @('pipelineId', 'pipelineRevision')) {
-    if ($Value -isnot [string] -or $Value -cnotmatch '^[1-9][0-9]{0,9}$' -or [long]$Value -gt [int]::MaxValue) { throw 'Ownership journal requires a positive pipeline ID string.' }
+    if ($Value -isnot [string] -or $Value -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Value -gt [int]::MaxValue) { throw 'Ownership journal requires a positive pipeline ID string.' }
     return
   }
   if ($Name -ceq 'revision') {
@@ -294,7 +294,7 @@ function Assert-MaesterJournalMetadataValue {
   if ($Name -cin @('issuer', 'adoOrganizationUrl')) {
     $uri = $null
     if ($Value -isnot [string] -or $Value.Length -gt 2048 -or -not [uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -cne 'https' -or $uri.UserInfo -or $uri.Query -or $uri.Fragment) { throw 'Ownership journal accepts only safe HTTPS metadata URLs without credentials, query or fragment.' }
-    if ($Name -ceq 'adoOrganizationUrl' -and $Value -cnotmatch '^https://dev\.azure\.com/[A-Za-z0-9][A-Za-z0-9-]{0,63}/?$') { throw 'Ownership journal has an invalid ADO organization URL.' }
+    if ($Name -ceq 'adoOrganizationUrl' -and $Value -cnotmatch '\Ahttps://dev\.azure\.com/[A-Za-z0-9][A-Za-z0-9-]{0,63}/?\z') { throw 'Ownership journal has an invalid ADO organization URL.' }
     return
   }
   if ($Name -cin @('audiences', 'redirectUris', 'identifierUris', 'allowedAudiences', 'allowedGroups', 'excludedPaths', 'scopes', 'pipelineIds', 'paths', 'files')) {
@@ -320,7 +320,7 @@ function Assert-MaesterJournalMetadataValue {
     return
   }
   if ($Name -ceq 'commitId') {
-    if ($Value -isnot [string] -or $Value -cnotmatch '^[0-9a-f]{40}$') { throw 'Ownership journal requires an exact Git object ID.' }
+    if ($Value -isnot [string] -or $Value -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Ownership journal requires an exact Git object ID.' }
     return
   }
   if ($Value -isnot [string] -or $Value.Length -lt 1 -or $Value.Length -gt 2048 -or $Value -match '[\x00-\x1f\x7f]') { throw 'Ownership journal has an unsafe metadata string.' }
@@ -377,8 +377,8 @@ function Assert-MaesterJournalDocument {
     Assert-MaesterJournalGuid $record.operationId
     if ($operations.ContainsKey($record.operationId)) { throw 'Ownership journal contains duplicate operation IDs.' }
     $operations[$record.operationId] = $record
-    if ($record.key -isnot [string] -or $record.key -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$' -or $record.key -match '(^|/)\.{1,2}(/|$)') { throw 'Ownership journal contains an unsafe operation key.' }
-    if ($record.planHash -isnot [string] -or $record.planHash -cnotmatch '^[0-9a-f]{64}$') { throw 'Ownership journal requires an exact lowercase SHA256 plan hash.' }
+    if ($record.key -isnot [string] -or $record.key -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\z' -or $record.key -match '(^|/)\.{1,2}(/|$)') { throw 'Ownership journal contains an unsafe operation key.' }
+    if ($record.planHash -isnot [string] -or $record.planHash -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Ownership journal requires an exact lowercase SHA256 plan hash.' }
     if ($record.kind -isnot [string] -or $record.kind -cnotin @($script:JournalKindContracts.Keys)) { throw 'Ownership journal contains an unsupported operation kind.' }
     $contract = $script:JournalKindContracts[$record.kind]
     if ($record.ownership -isnot [string] -or -not @($contract.ownership).Contains($record.ownership) -or
@@ -474,7 +474,7 @@ function Assert-MaesterJournalPublicationChains {
     $successors[$prior.operationId] = $record.operationId
     if ($prior.state -ceq 'pending' -or -not $prior.exactIds.Contains('repositoryId') -or -not $prior.after.Contains('commitId') -or -not $record.before.Contains('commitId') -or -not $record.after.Contains('commitId')) { throw 'Repository publication successors require acknowledged predecessor and exact before/after commits.' }
     foreach ($commit in @($prior.after.commitId, $record.before.commitId, $record.after.commitId)) {
-      if ($commit -isnot [string] -or $commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Repository publication successors require exact Git commit IDs.' }
+      if ($commit -isnot [string] -or $commit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'Repository publication successors require exact Git commit IDs.' }
     }
     if ($record.before.commitId -cne $prior.after.commitId) { throw 'Repository publication before commit does not match its predecessor after commit.' }
     if ($record.after.commitId -ceq $record.before.commitId) { throw 'A no-op repository publication must preserve the existing receipt.' }

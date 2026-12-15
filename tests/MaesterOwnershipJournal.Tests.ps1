@@ -162,6 +162,30 @@ Describe 'Durable environment-bound Maester ownership journal' {
     [IO.File]::ReadAllText($path) | Should -BeExactly $wire
   }
 
+  It 'rejects noncanonical serialized <Field> without rewriting the journal' -ForEach @(
+    @{ Field = 'operation key'; Old = '"key":"graph-role:principal:resource:role"'; New = '"key":"graph-role:principal:resource:role\n"'; Error = '*operation key*' }
+    @{ Field = 'plan hash'; Old = '"planHash":"' + ('a' * 64) + '"'; New = '"planHash":"' + ('a' * 64) + '\n"'; Error = '*plan hash*' }
+    @{ Field = 'principal GUID'; Old = '"principalId":"44444444-4444-4444-8444-444444444444"'; New = '"principalId":"44444444-4444-4444-8444-444444444444\n"'; Error = '*GUID*' }
+    @{ Field = 'opaque provider ID'; Old = '"assignmentId":"case-Sensitive"'; New = '"assignmentId":"case-Sensitive\n"'; Error = '*opaque provider ID*' }
+    @{ Field = 'optional key spelling'; Old = '"roleValue":"Synthetic.Read"'; New = '"role\u00adValue":"Synthetic.Read"'; Error = '*unsupported field*' }
+    @{ Field = 'environment name'; Old = '"environmentName":"journal-test"'; New = '"environmentName":"journal-test\n"'; Error = '*unsafe environmentName*' }
+  ) {
+    $expected.roleValue = 'Synthetic.Read'
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+    $operation = Start-MaesterOwnedOperation -Session $session @parameters
+    Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{ assignmentId = 'case-Sensitive' } | Out-Null
+    $original = [IO.File]::ReadAllText($path)
+    $original | Should -BeLike ('*' + $Old + '*')
+    $wire = $original.Replace($Old, $New)
+    [IO.File]::WriteAllText($path, $wire)
+
+    { Get-MaesterOwnershipJournal $session } | Should -Throw $Error
+    $session.Dispose()
+    { $reopened = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding -RequireExisting; $reopened.Dispose() } |
+      Should -Throw $Error
+    [IO.File]::ReadAllText($path) | Should -BeExactly $wire
+  }
+
   It 'rejects credential fields and unexpected nested metadata before pending is persisted' {
     $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
     $original = [IO.File]::ReadAllText($path)
