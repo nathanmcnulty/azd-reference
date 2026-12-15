@@ -71,8 +71,11 @@ Cancellation after submission preserves the durable intent.
 
 For reset, create a successor record with a new generation ID and immutable
 references to the predecessor's terminal receipts. Switch the active generation
-only after preserving and verifying the predecessor under the same lifecycle
-lock used by setup and cleanup. A repeat with the same approved plan can read
+only after preserving and verifying the predecessor while both infrastructure
+and setup-journal writers are excluded. Use a common exclusion mechanism or a
+lock order shared by setup, cleanup, and reset. Test that a competing writer
+cannot enter during the switch and that concurrent operations do not deadlock.
+A repeat with the same approved plan can read
 back the existing successor without issuing another create. A stale approval,
 competing successor, or interrupted pointer update requires reconciliation.
 Old evidence stays in the validation path. The storage layout and migration
