@@ -108,11 +108,33 @@ add a Function-to-role dependency cycle to claim readiness.
 
 PIM and risk fixtures preserve their exact 0.1.0 wrapper/lock shapes, naming,
 application settings, aliases and 7/14-day retention without changing consumers.
-Offline compilation does not prove native deployment, package/runtime operation,
-checkpoint continuity, effective grants or delivery. Two native shape
-qualifications, independent review and separately authorized immutable release
-remain required. No 0.2.0 tag or consumer adoption is published by this source-only
-change; rollback remains reverting a reviewed consumer commit.
+Offline compilation verifies the template shape. Native runtime checks and
+independent review are separate gates, and an immutable release requires
+separate authorization. Version 0.2.0 remains a source-only pilot.
+
+### Package upload, host indexing, and execution
+
+In [Flex Consumption package deployment](https://learn.microsoft.com/en-us/azure/azure-functions/functions-deployment-technologies#flex-consumption-package-deployment),
+upload completion shows that the package reached deployment storage. Host
+readiness requires a running host that indexes the expected functions.
+Authenticated invocation, scheduled timer execution, and state readback each
+require their own runtime observations.
+
+Three trials on 2026-10-18 recorded distinct results with the 0.2.0 pilot:
+
+- Both fresh PIM- and risk-shaped synthetic fixtures uploaded successfully.
+  Trigger synchronization returned HTTP 503 and neither expected fixture
+  function indexed. The cause remained unresolved. [Initial trial](https://github.com/nathanmcnulty/azd-reference/pull/113)
+- A fresh PIM-shaped retry with a wider extension bundle range reached a running
+  host and indexed both fixture functions. The timer stayed disabled, so this
+  trial established indexing only. [Startup retry](https://github.com/nathanmcnulty/azd-reference/pull/115)
+- Both fresh synthetic shapes later rejected anonymous requests and accepted
+  authenticated requests. Each produced a scheduled timer receipt and verified
+  synthetic Blob state readback across one restart. These observations cover
+  the tested fresh fixtures. Production workloads, scale-out timer coordination,
+  and consumer adoption remain separate. [Fresh-host execution](https://github.com/nathanmcnulty/azd-reference/pull/116)
+
+### In-place migration and rollback
 
 Role conditions select grants for a fresh deployment; they do not delete an
 existing assignment under ARM Incremental deployment. Moving a legacy account
@@ -120,5 +142,7 @@ to identity mode can retain the original Contributor assignment, and reverting
 to legacy mode can retain Owner. A code rollback is not an RBAC rollback.
 Inspect and explicitly reconcile the exact account's assignments under separate
 review before adopting or rolling back a deployed consumer. The component does
-not delete assignments automatically. Two fresh-shape proofs do not establish
-in-place migration, state continuity or role-reconciliation behavior.
+not delete assignments automatically. [In-place migration acceptance](https://github.com/nathanmcnulty/azd-reference/issues/122)
+requires a separate existing-host trial that verifies state and checkpoint
+continuity, effective identity access, and exact role reconciliation through
+migration and rollback.

@@ -34,7 +34,7 @@ jobs:
     outputs:
       matrix: ${{ steps.candidates.outputs.matrix }}
       has-updates: ${{ steps.candidates.outputs.has-updates }}
-      publish-allowed: ${{ steps.scope.outputs.publish-allowed }}
+      publish-allowed: ${{ steps.checkouts.outputs.publish-allowed }}
     steps:
       - name: Check out reference repository and component tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,9 +61,12 @@ jobs:
           "publish-allowed=$allowed".ToLowerInvariant() | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
 
       - name: Check out registered public consumers
+        id: checkouts
         shell: pwsh
         env:
           SELECTED_CONSUMER: ${{ inputs.consumer }}
+          REQUESTED_PUBLICATION: ${{ steps.scope.outputs.publish-allowed }}
+          GIT_TERMINAL_PROMPT: "0"
         run: |
           $referenceRoot = Resolve-Path ./portfolio/azd-reference
           $registryPath = Join-Path $referenceRoot 'portfolio/consumers.json'
@@ -76,14 +79,23 @@ jobs:
             $consumers = @($consumers | Where-Object { $_.id -ceq $env:SELECTED_CONSUMER })
             if ($consumers.Count -ne 1) { throw 'The consumer selector is unknown or ambiguous.' }
           }
+          $complete = $true
           foreach ($consumer in $consumers) {
             if ([string] $consumer.repository -notmatch '^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
               throw "Only public GitHub consumers may be reconciled: '$($consumer.repository)'."
             }
             $target = Join-Path ./portfolio ([string] $consumer.checkoutDirectory)
             & git clone --depth 1 --single-branch --branch ([string] $consumer.defaultBranch) -- ([string] $consumer.repository) $target
-            if ($LASTEXITCODE -ne 0) { throw "Unable to clone '$($consumer.id)'." }
+            if ($LASTEXITCODE -ne 0) {
+              if ($env:SELECTED_CONSUMER) { throw "Unable to clone '$($consumer.id)'." }
+              $complete = $false
+              # The status audit reports the missing checkout. Publication stays disabled.
+              $global:LASTEXITCODE = 0
+              Write-Warning "Checkout unavailable for '$($consumer.id)'. Publication is disabled for this run."
+            }
           }
+          $allowed = $complete -and $env:REQUESTED_PUBLICATION -ceq 'true'
+          "publish-allowed=$allowed".ToLowerInvariant() | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8NoBOM
 
       - name: Audit and select explicitly approved updates
         id: candidates

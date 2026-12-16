@@ -81,6 +81,20 @@ function jsonPointerSegments(instancePath) {
   );
 }
 
+function findCatalogNode(tree, segments) {
+  let node = tree;
+  for (const segment of segments) {
+    let key = segment;
+    if (node.type === 'array') {
+      if (!/^(0|[1-9][0-9]*)$/.test(segment)) return undefined;
+      key = Number(segment);
+    }
+    node = findNodeAtLocation(node, [key]);
+    if (!node) return undefined;
+  }
+  return node;
+}
+
 function depthOf(node) {
   if (node === null || typeof node !== 'object') return 1;
   const values = Array.isArray(node) ? node : Object.values(node);
@@ -142,7 +156,7 @@ function parseAndValidateCatalog(text, schema) {
     if (error.keyword === 'additionalProperties' && error.params.additionalProperty) {
       segments.push(error.params.additionalProperty);
     }
-    const node = findNodeAtLocation(tree, segments) || tree;
+    const node = findCatalogNode(tree, segments) || tree;
     return {
       code: `schema.${error.keyword}`,
       message: `${error.instancePath || '/'} ${error.message}`,
@@ -203,6 +217,20 @@ function isLfsPointer(buffer) {
   return buffer.subarray(0, 128).toString('utf8').startsWith('version https://git-lfs.github.com/spec/v1');
 }
 
+function oversizedCatalog(blobSha) {
+  return {
+    missing: false,
+    blobSha,
+    issue: {
+      code: 'catalogTooLarge',
+      message: `The catalog exceeds the ${MAX_CATALOG_BYTES}-byte limit.`,
+      path: '',
+      line: 1,
+      column: 1,
+    },
+  };
+}
+
 async function fetchCatalog({apiUrl, token, context, catalogPath, fetchImpl = fetch}) {
   assertEventContext(context);
   const encodedPath = catalogPath.split('/').map(encodeURIComponent).join('/');
@@ -240,8 +268,9 @@ async function fetchCatalog({apiUrl, token, context, catalogPath, fetchImpl = fe
   if (item.type !== 'file' || item.target || item.submodule_git_url) {
     throw new Error('The catalog path must resolve to an ordinary repository blob, not a symlink or submodule.');
   }
+  const blobSha = String(item.sha || '');
   if (item.size > MAX_CATALOG_BYTES) {
-    throw new Error(`The catalog exceeds the ${MAX_CATALOG_BYTES}-byte limit.`);
+    return oversizedCatalog(blobSha);
   }
   if (item.encoding !== 'base64' || typeof item.content !== 'string') {
     const error = new Error('GitHub did not return inline base64 catalog content.');
@@ -251,7 +280,7 @@ async function fetchCatalog({apiUrl, token, context, catalogPath, fetchImpl = fe
 
   const buffer = Buffer.from(item.content.replace(/\s/g, ''), 'base64');
   if (buffer.length > MAX_CATALOG_BYTES) {
-    throw new Error(`The catalog exceeds the ${MAX_CATALOG_BYTES}-byte limit.`);
+    return oversizedCatalog(blobSha);
   }
   if (isLfsPointer(buffer)) {
     throw new Error('Git LFS pointers are not supported for catalog metadata.');
@@ -264,7 +293,7 @@ async function fetchCatalog({apiUrl, token, context, catalogPath, fetchImpl = fe
   catch {
     throw new Error('The catalog must be valid UTF-8.');
   }
-  return {missing: false, blobSha: String(item.sha || ''), buffer, text};
+  return {missing: false, blobSha, buffer, text};
 }
 
 module.exports = {

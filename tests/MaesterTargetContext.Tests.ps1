@@ -36,7 +36,7 @@ Describe 'Maester explicit target boundaries (offline)' {
       throw "Unexpected az command: $($arguments -join ' ')"
     }
     function global:azd {
-      if (($args -join ' ') -eq 'env get-values --output json') { $global:LASTEXITCODE = 0; return ($global:MaesterTargetTest.AzdValues | ConvertTo-Json -Compress) }
+      if (($args -join ' ') -eq 'env get-values --output json') { $global:MaesterTargetTest.AzdReads++; $global:LASTEXITCODE = 0; return ($global:MaesterTargetTest.AzdValues | ConvertTo-Json -Compress) }
       throw "Unexpected azd command: $($args -join ' ')"
     }
     function global:Connect-ExchangeOnline {
@@ -60,7 +60,7 @@ Describe 'Maester explicit target boundaries (offline)' {
     $subscription = '11111111-1111-4111-8111-111111111111'
     $selectedTenant = '22222222-2222-4222-8222-222222222222'
     $global:MaesterTargetTest = @{
-      Subscription = $subscription; Tenant = $selectedTenant; Creates = 0; ExchangeConnections = 0; ExchangeMutations = 0
+      Subscription = $subscription; Tenant = $selectedTenant; Creates = 0; AzdReads = 0; ExchangeConnections = 0; ExchangeMutations = 0
       Calls = [Collections.Generic.List[string]]::new(); ReadFailure = $false; Malformed = $false; TokenFailure = $false
       Token = 'offline-token'; TokenTenant = $selectedTenant; TokenSubscription = $subscription; Exists = 'false'
       Metadata = @{ id = "/subscriptions/$subscription"; subscriptionId = $subscription; tenantId = $selectedTenant; displayName = 'Selected subscription'; state = 'Enabled' }
@@ -186,6 +186,27 @@ Describe 'Maester explicit target boundaries (offline)' {
     Invoke-MaesterPreUp
     $global:MaesterTargetTest.Creates | Should -Be 0
     $global:MaesterTargetTest.Calls.Count | Should -Be 2
+  }
+
+  It 'uses the supplied snapshot without reading process values or a later azd selection' {
+    $snapshot = $global:MaesterTargetTest.AzdValues.Clone()
+    $global:MaesterTargetTest.AzdValues.AZURE_RESOURCE_GROUP = 'later-group'
+    $env:AZURE_RESOURCE_GROUP = 'process-group'
+    $env:AZURE_TENANT_ID = '33333333-3333-4333-8333-333333333333'
+    Invoke-MaesterPreUp -SelectedEnvironmentValues $snapshot
+    $global:MaesterTargetTest.AzdReads | Should -Be 0
+    $global:MaesterTargetTest.Creates | Should -Be 1
+    $global:MaesterTargetTest.Calls[2] | Should -BeLike 'group create --name selected-group --location westus*'
+  }
+
+  It 'rejects a missing target or empty snapshot before using the process fallback' {
+    $env:AZURE_TENANT_ID = $global:MaesterTargetTest.Tenant
+    $snapshot = $global:MaesterTargetTest.AzdValues.Clone()
+    $snapshot.Remove('AZURE_TENANT_ID')
+    { Invoke-MaesterPreUp -SelectedEnvironmentValues $snapshot } | Should -Throw '*AZURE_TENANT_ID*'
+    { Invoke-MaesterPreUp -SelectedEnvironmentValues @{} } | Should -Throw
+    $global:MaesterTargetTest.AzdReads | Should -Be 0
+    $global:MaesterTargetTest.Calls.Count | Should -Be 0
   }
 
   It 'does not create a group on an unknown existence response' {

@@ -73,6 +73,28 @@ expire after one hour, and the action revokes its token after the job. The App
 private key itself does not become short-lived: treat it as a durable secret,
 never put it in workflow output or repository files, and rotate it deliberately.
 
+## Diagnose a blocked or failed audit
+
+Scheduled runs and manual runs from `main` fail before token minting if either
+App input resolves to an empty value. Manual dispatch from other refs skips
+the audit job. A blocked run lists the missing setting names and produces no
+governance report. The preflight receives only presence flags.
+
+- For a missing `AZD_GOVERNANCE_APP_CLIENT_ID`, use **Settings → Secrets and
+  variables → Actions → Variables** in `azd-reference` to verify the repository
+  variable contains the Client ID from the dedicated `azd-governance-audit`
+  App's settings.
+- For a missing `AZD_GOVERNANCE_APP_PRIVATE_KEY`, verify the secret name under
+  **Settings → Environments → github-governance-audit** and confirm the run
+  targets `main`. If the key must be replaced, follow the rotation procedure below.
+- If both inputs are present and minting fails, verify that the Client ID and
+  signing key belong to the same App and that its installation covers the
+  registered repositories with the read permissions above.
+
+After repair, dispatch **Audit GitHub repository governance** from `main`.
+Check token minting, the audit step, and the uploaded report. Governance drift
+and unavailable audit results still fail the job.
+
 ## Key rotation and recovery
 
 To rotate the private key, generate a replacement in the App settings, update

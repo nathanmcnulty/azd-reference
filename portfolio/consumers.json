@@ -101,7 +101,7 @@
       "components": [
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.0"
         },
         {
           "id": "notification-contracts",

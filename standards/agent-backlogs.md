@@ -175,3 +175,10 @@ and record the exact current base commit plus one owned worktree in claim. Run
 every validation entry and record concrete evidence before marking it done.
 Stop if the dependencies, scope, or required authorization changed.
 ```
+
+When resuming work with an existing draft pull request, verify its exact head
+commit, current target base commit, and active owner before claiming the item.
+Check which acceptance and authorization gates remain open. Reuse review and
+validation evidence that still applies to the current candidate, rerun checks
+affected by changes, and record the remaining gates or blocker on the owning
+issue.
