@@ -30,7 +30,11 @@ param(
   [string]$ExpectedApplicationId,
   [string]$ExpectedApplicationObjectId,
   [string]$ExpectedFederatedCredentialIssuer,
-  [string]$ExpectedFederatedCredentialSubject
+  [string]$ExpectedFederatedCredentialSubject,
+
+  # Optional for independent direct use; azd setup callers must supply their
+  # lifetime-locked journal so each successful grant survives later failures.
+  $OwnershipSession
 )
 
 $TargetType = if ($TargetType -ieq 'FederatedApplication') { 'FederatedApplication' } else { 'ManagedIdentity' }
@@ -357,6 +361,65 @@ $plan = New-MaesterConsentPlan -TenantId $TenantId -PrincipalObjectId $Principal
 if (-not $Apply) { return $plan }
 Assert-MaesterConsentPlanApproval -Plan $plan -ApprovedPlanHash $ApprovedPlanHash
 
+if ($null -ne $OwnershipSession) {
+  Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -ErrorAction Stop
+  $journal = Get-MaesterOwnershipJournal -Session $OwnershipSession
+  if ($journal.binding.tenantId -ine $TenantId -or
+      $journal.binding.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId)) {
+    throw 'The ownership journal does not match this Graph grant target.'
+  }
+  if (@($journal.records | Where-Object { $_.state -in @('pending', 'deleting', 'conflict') }).Count) {
+    throw 'The ownership journal contains unresolved operations. Resolve them before granting more access.'
+  }
+  $binding = $journal.binding
+  $hasExplicitBinding = $binding.Contains('runtimePrincipalId')
+  $boundPrincipalMatches = $hasExplicitBinding -and $binding.runtimePrincipalId -ieq $PrincipalObjectId
+  if ($TargetType -ceq 'FederatedApplication') {
+    $endpointProofCount = 0
+    foreach ($receipt in $journal.records) {
+      if ($receipt.kind -cne 'AdoServiceConnectionBinding' -or $receipt.state -cne 'applied') { continue }
+
+      $expected = $receipt.expected
+      $after = $receipt.after
+      $objectMatches = $expected['applicationObjectId'] -is [string] -and
+        [string]::Equals($expected['applicationObjectId'], $ExpectedApplicationObjectId, [StringComparison]::OrdinalIgnoreCase)
+      $clientMatches = $expected['appId'] -is [string] -and
+        [string]::Equals($expected['appId'], $ExpectedApplicationId, [StringComparison]::OrdinalIgnoreCase)
+      $afterClientMatches = $after['appId'] -is [string] -and
+        [string]::Equals($after['appId'], $ExpectedApplicationId, [StringComparison]::OrdinalIgnoreCase)
+      if (-not ($objectMatches -or $clientMatches -or $afterClientMatches)) { continue }
+
+      # Related receipts can contradict the verified identity even without proving ownership.
+      if (($expected.Contains('applicationObjectId') -and -not $objectMatches) -or
+          ($expected.Contains('appId') -and -not $clientMatches) -or
+          ($after.Contains('appId') -and -not $afterClientMatches)) {
+        throw 'An applied endpoint receipt contradicts the verified application and cannot establish an exact deployment binding.'
+      }
+      foreach ($field in @('runtimePrincipalId', 'servicePrincipalId')) {
+        # Journal GUIDs and the verified principal ID use lowercase canonical form.
+        if ($expected.Contains($field) -and
+            ($expected[$field] -isnot [string] -or
+             -not [string]::Equals($expected[$field], $PrincipalObjectId, [StringComparison]::Ordinal))) {
+          throw 'An applied endpoint receipt contradicts the verified principal and cannot establish an exact deployment binding.'
+        }
+      }
+
+      if (-not $hasExplicitBinding -and $binding.solutionName -ceq 'azure-devops' -and
+          $binding.Contains('organizationId') -and $binding.Contains('projectId') -and
+          $expected.organizationId -ceq $binding.organizationId -and $expected.projectId -ceq $binding.projectId -and
+          $expected.serviceConnectionId -ceq $receipt.exactIds.serviceConnectionId -and
+          $objectMatches -and $clientMatches -and $afterClientMatches -and
+          $after['issuer'] -ceq $ExpectedFederatedCredentialIssuer -and $after['subject'] -ceq $ExpectedFederatedCredentialSubject -and
+          $after['isReady'] -is [bool] -and $after['isReady'] -and $after['isDraft'] -is [bool] -and -not $after['isDraft']) {
+        $endpointProofCount++
+      }
+    }
+    if (-not $hasExplicitBinding) { $boundPrincipalMatches = $endpointProofCount -eq 1 }
+  }
+  if (-not $boundPrincipalMatches) {
+    throw 'The ownership journal lacks an exact deployment binding for this verified Graph grant principal.'
+  }
+}
 $createdAssignment = $false
 foreach ($role in $requestedRoles) {
   $alreadyAssigned = @($existingAssignmentList | Where-Object {
@@ -373,7 +436,30 @@ foreach ($role in $requestedRoles) {
     appRoleId   = $role.id
   } | ConvertTo-Json
 
-  Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -Body $body -ContentType 'application/json' -TenantId $TenantId | Out-Null
+  $ownershipOperation = $null
+  if ($null -ne $OwnershipSession) {
+    $expected = @{ principalId = $PrincipalObjectId.ToLowerInvariant(); resourceId = ([string]$resourceServicePrincipal.id).ToLowerInvariant(); appRoleId = ([string]$role.id).ToLowerInvariant() }
+    $ownershipOperation = Start-MaesterOwnedOperation -Session $OwnershipSession -Key "graph-role:$($expected.principalId):$($expected.resourceId):$($expected.appRoleId)" `
+      -Kind GraphAppRoleAssignment -Ownership Created -PlanHash $plan.planHash -Expected $expected
+  }
+  $response = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -Body $body -ContentType 'application/json' -TenantId $TenantId
+  if ($null -ne $OwnershipSession) {
+    # A missing/malformed response remains pending; never discover an ID by name
+    # or automatically repeat the POST after an uncertain outcome.
+    $hasId = $null -ne $response -and $(if ($response -is [System.Collections.IDictionary]) { $response.Contains('id') } else { $null -ne $response.PSObject.Properties['id'] })
+    if (-not $hasId -or $response.id -isnot [string] -or [string]::IsNullOrWhiteSpace($response.id)) {
+      throw 'Graph grant returned no exact assignment ID. Ownership remains pending; stop and review the uncertain write.'
+    }
+    $exactIds = @{ assignmentId = $response.id }
+    foreach ($field in @('principalId', 'resourceId', 'appRoleId')) {
+      $hasField = if ($response -is [System.Collections.IDictionary]) { $response.Contains($field) } else { $null -ne $response.PSObject.Properties[$field] }
+      if (-not $hasField -or $response.$field -isnot [string] -or $response.$field -ine $expected[$field]) {
+        $null = Set-MaesterOwnedOperationState -Session $OwnershipSession -OperationId $ownershipOperation.operationId -State conflict -ExactIds $exactIds
+        throw 'Graph grant response identity differs from the approved tuple. The exact returned ID is retained as a conflict; no later grants were attempted.'
+      }
+    }
+    $null = Complete-MaesterOwnedOperation -Session $OwnershipSession -OperationId $ownershipOperation.operationId -ExactIds $exactIds
+  }
   $createdAssignment = $true
 }
 

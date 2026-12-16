@@ -1,4 +1,4 @@
-Describe 'Maester standard predown selected environment snapshot' {
+Describe 'Maester standard predown ownership binding' {
   BeforeAll {
     $hooksRoot = Join-Path (Split-Path $PSScriptRoot -Parent) 'components/powershell/maester-azd-hooks'
     Import-Module (Join-Path $hooksRoot 'Maester-PreDownCleanup.psm1') -Force
@@ -8,60 +8,19 @@ Describe 'Maester standard predown selected environment snapshot' {
     Remove-Module Maester-PreDownCleanup -Force -ErrorAction SilentlyContinue
   }
 
-  BeforeEach {
-    Mock -ModuleName Maester-PreDownCleanup Get-AzdEnvironmentValues { throw 'Do not reread the mutable azd selection.' }
-    Mock -ModuleName Maester-PreDownCleanup Remove-TrackedDirectoryRoleAssignments {}
-    Mock -ModuleName Maester-PreDownCleanup Remove-TrackedAzureRoleAssignments {}
-    Mock -ModuleName Maester-PreDownCleanup Remove-TrackedExchangeAppRoleAssignments {}
-    Mock -ModuleName Maester-PreDownCleanup Remove-ExchangeRbacAssignments {}
-    Mock -ModuleName Maester-PreDownCleanup Remove-WebAppEasyAuthEntraApplications {}
-    Mock -ModuleName Maester-PreDownCleanup Remove-ResourceGroupLocks {}
-  }
-
-  It 'uses the caller snapshot for actual standard cleanup dispatch' {
+  It 'rejects a previously valid selected snapshot instead of treating it as cleanup authority' {
     $snapshot = @{
       AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
       AZURE_RESOURCE_GROUP = 'verified-rg'
       AUTOMATION_MI_PRINCIPAL_ID = '22222222-2222-4222-8222-222222222222'
+      EXO_SERVICE_PRINCIPAL_DISPLAY_NAME = 'synthetic name'
     }
-    Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID -SelectedEnvironmentValues $snapshot
-    Should -Invoke -ModuleName Maester-PreDownCleanup Get-AzdEnvironmentValues -Times 0 -Exactly
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-ResourceGroupLocks -Times 1 -Exactly -ParameterFilter {
-      $SubscriptionId -eq '11111111-1111-4111-8111-111111111111' -and $ResourceGroupName -eq 'verified-rg'
-    }
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-TrackedExchangeAppRoleAssignments -Times 1 -Exactly -ParameterFilter {
-      $PrincipalObjectId -eq '22222222-2222-4222-8222-222222222222'
-    }
-  }
-
-  It 'rejects snapshot cleanup without a subscription before recorded actions or an ambient fallback' {
-    $snapshot = @{ AZURE_RESOURCE_GROUP = 'verified-rg'; AZURE_ROLE_ASSIGNMENT_IDS = '["tracked"]' }
-    $saved = $env:AZURE_SUBSCRIPTION_ID
-    try {
-      $env:AZURE_SUBSCRIPTION_ID = '33333333-3333-4333-8333-333333333333'
-      { Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID -SelectedEnvironmentValues $snapshot } | Should -Throw '*AZURE_SUBSCRIPTION_ID*'
-    }
-    finally {
-      $env:AZURE_SUBSCRIPTION_ID = $saved
-    }
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-TrackedAzureRoleAssignments -Times 0 -Exactly
-  }
-
-  It 'rejects legacy Exchange RBAC cleanup before any recorded actions in snapshot mode' {
-    $snapshot = @{
-      AZURE_SUBSCRIPTION_ID = '11111111-1111-4111-8111-111111111111'
-      AZURE_RESOURCE_GROUP = 'verified-rg'
-      EXO_SERVICE_PRINCIPAL_DISPLAY_NAME = 'legacy recorded display name'
-    }
-    { Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID -SelectedEnvironmentValues $snapshot } | Should -Throw '*legacy Exchange RBAC*'
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-ExchangeRbacAssignments -Times 0 -Exactly
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-ResourceGroupLocks -Times 0 -Exactly
-  }
-
-  It 'rejects an empty explicit snapshot before cleanup and without a reread' {
-    { Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID -SelectedEnvironmentValues @{} } | Should -Throw
-    Should -Invoke -ModuleName Maester-PreDownCleanup Get-AzdEnvironmentValues -Times 0 -Exactly
-    Should -Invoke -ModuleName Maester-PreDownCleanup Remove-ResourceGroupLocks -Times 0 -Exactly
+    Mock -ModuleName Maester-PreDownCleanup Test-MaesterOwnedCleanupPreDown { throw 'Unexpected cleanup planning.' }
+    { Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID -SelectedEnvironmentValues $snapshot } |
+      Should -Throw '*SelectedEnvironmentValues*'
+    { Invoke-MaesterStandardPreDownCleanup -ManagedIdentityPrincipalEnvName AUTOMATION_MI_PRINCIPAL_ID } |
+      Should -Throw '*config-only cleanup is unsafe*'
+    Should -Invoke -ModuleName Maester-PreDownCleanup Test-MaesterOwnedCleanupPreDown -Times 0 -Exactly
   }
 }
 
@@ -72,11 +31,13 @@ Describe 'Maester Azure DevOps cleanup' {
     $cleanup = Get-Content -LiteralPath $cleanupPath -Raw
   }
 
-  It 'reissues service-connection deletion while Azure DevOps state converges' {
-    $cleanup | Should -Match '\$maxDeleteAttempts\s*=\s*6'
-    $cleanup | Should -Match '\$retryDelaySeconds\s*=\s*5'
-    $cleanup | Should -Match '(?s)for \(\$attempt = 1; \$attempt -le \$maxDeleteAttempts; \$attempt\+\+\).*?Invoke-AdoRest.*?-Method DELETE.*?Invoke-AdoRest.*?-Method GET'
-    $cleanup | Should -Match 'Reissue DELETE'
+  It 'uses explicit ownership-aware postdown instead of name-discovered predown deletion' {
+    $cleanup | Should -Match 'function Test-MaesterOwnedCleanupPreDown'
+    $cleanup | Should -Match 'function Invoke-MaesterOwnedCleanupPostDown'
+    $cleanup | Should -Match 'ApprovedPlanHash'
+    $cleanup | Should -Not -Match 'function Remove-ResourceGroupLocks'
+    $cleanup | Should -Not -Match 'Remove-WebAppEasyAuthEntraApplications'
+    $cleanup | Should -Not -Match 'get-access-token.*https://graph.microsoft.com'
   }
 
   It 'supports subscription-scoped Azure CLI access tokens' {
