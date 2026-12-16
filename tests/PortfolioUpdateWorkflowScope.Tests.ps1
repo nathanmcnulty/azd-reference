@@ -111,3 +111,61 @@ Describe 'Portfolio workflow readiness reporting' {
         Test-Path ./portfolio-update-plan.json | Should -BeFalse
     }
 }
+
+Describe 'Portfolio workflow consumer checkout' {
+    BeforeAll {
+        $source = Get-Content (Join-Path $PSScriptRoot '../.github/workflows/portfolio-updates.yml') -Raw
+        $block = [regex]::Match($source, '(?s)- name: Check out registered public consumers.*?run: \|\r?\n(?<code>.*?)(?=\r?\n      - name:)').Groups['code'].Value
+        $checkoutCode = [scriptblock]::Create(($block -replace '(?m)^          ', ''))
+        $referenceRoot = Resolve-Path (Join-Path $PSScriptRoot '..')
+    }
+
+    BeforeEach {
+        $saved = @{}
+        foreach ($name in 'SELECTED_CONSUMER','REQUESTED_PUBLICATION','GITHUB_OUTPUT') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        $savedExitCode = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction Ignore
+        $caseRoot = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $reference = Join-Path $caseRoot 'portfolio/azd-reference'
+        New-Item -ItemType Directory (Join-Path $reference 'portfolio'), (Join-Path $reference 'schemas') -Force | Out-Null
+        Copy-Item (Join-Path $referenceRoot 'schemas/portfolio-consumers.schema.json') (Join-Path $reference 'schemas')
+        $registry = Get-Content -LiteralPath (Join-Path $referenceRoot 'portfolio/consumers.json') -Raw | ConvertFrom-Json
+        $registry.consumers = @($registry.consumers[0], $registry.consumers[1])
+        $registry | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $reference 'portfolio/consumers.json')
+        $env:GITHUB_OUTPUT = Join-Path $caseRoot 'checkout-output'
+        $env:SELECTED_CONSUMER = ''
+        $env:REQUESTED_PUBLICATION = 'true'
+        function git { throw 'Real repository access is forbidden in this test.' }
+        Mock git { $global:LASTEXITCODE = 0 }
+        Push-Location $caseRoot
+    }
+
+    AfterEach {
+        Pop-Location
+        $global:LASTEXITCODE = $savedExitCode
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+
+    It 'keeps planning available but disables publication when the last automatic checkout fails' {
+        Mock git { $global:LASTEXITCODE = 128 } -ParameterFilter { $args[-2] -like '*azd-emergency-access' }
+        { & $checkoutCode } | Should -Not -Throw
+        Should -Invoke git -Exactly -Times 2
+        Get-Content $env:GITHUB_OUTPUT | Should -Be 'publish-allowed=false'
+        $global:LASTEXITCODE | Should -Be 0
+    }
+
+    It 'fails an exact manual request when its checkout is unavailable' {
+        $env:SELECTED_CONSUMER = 'azd-emergency-access'
+        Mock git { $global:LASTEXITCODE = 128 }
+        { & $checkoutCode } | Should -Throw "*Unable to clone 'azd-emergency-access'*"
+        Should -Invoke git -Exactly -Times 1
+        Test-Path $env:GITHUB_OUTPUT | Should -BeFalse
+    }
+
+    It 'preserves requested publication <_> when all selected checkouts succeed' -ForEach @('true','false') {
+        $env:REQUESTED_PUBLICATION = $_
+        & $checkoutCode
+        Should -Invoke git -Exactly -Times 2
+        Get-Content $env:GITHUB_OUTPUT | Should -Be "publish-allowed=$_"
+        $source | Should -Match 'publish-allowed: \$\{\{ steps\.checkouts\.outputs\.publish-allowed \}\}'
+    }
+}
