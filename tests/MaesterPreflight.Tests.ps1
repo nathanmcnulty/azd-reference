@@ -209,6 +209,48 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     @($state.AzCalls | Where-Object { $_ -like 'group *' -or $_ -like 'account set*' }).Count | Should -Be 0
   }
 
+  It 'validates the selected wizard target before ownership in both azd entrypoints' {
+    $parameters.BeforeOwnership = {
+      param($target)
+      $state = $global:MaesterPreflightTest
+      $target.ProjectRoot | Should -BeExactly $state.Root
+      $target.EnvironmentName | Should -BeExactly $state.EnvironmentName
+      $target.SolutionName | Should -BeExactly 'function-app'
+      $target.SubscriptionId | Should -BeExactly $state.Subscription
+      $target.TenantId | Should -BeExactly $state.Tenant
+      $target.ResourceGroupName | Should -BeExactly 'rg-target'
+      $target.Location | Should -BeExactly 'eastus2'
+      if (-not $state.Events.Contains('HostValidation')) {
+        $state.Events | Should -Contain 'Saved:VALIDATE_FUNCTION_ON_PROVISION'
+        Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+      }
+      $state.Events.Add('HostValidation')
+      'no success output from the host callback'
+    }
+
+    $initial = Invoke-MaesterPreUp @parameters -PassThru
+    $initial.Owned | Should -BeTrue
+    $initial.State | Should -BeExactly 'Created'
+    $state = $global:MaesterPreflightTest
+    $initial.ResourceGroupId | Should -BeExactly $state.GroupId
+    $state.Events.IndexOf('HostValidation') | Should -BeLessThan $state.Events.IndexOf('DurablePending')
+
+    $output = @(Invoke-MaesterPreProvision @parameters)
+    $output.Count | Should -Be 0
+    @($state.Events | Where-Object { $_ -eq 'HostValidation' }).Count | Should -Be 2
+    @($state.HttpCalls | Where-Object { $_.Method -eq 'PUT' }).Count | Should -Be 1
+  }
+
+  It 'stops <entryPoint> before receipt or group operations when host validation fails' -ForEach @(
+    @{ entryPoint = 'Invoke-MaesterPreUp' }, @{ entryPoint = 'Invoke-MaesterPreProvision' }
+  ) {
+    $parameters.BeforeOwnership = { Write-Error 'Host rejected the selected target.' }
+    { & $entryPoint @parameters } | Should -Throw '*Host rejected the selected target*'
+    $state = $global:MaesterPreflightTest
+    $state.HttpCalls.Count | Should -Be 0
+    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+  }
+
   It 'runs direct provision through the same real initializer without option prompts' {
     Invoke-MaesterPreProvision @parameters
     $state = $global:MaesterPreflightTest

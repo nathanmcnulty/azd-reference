@@ -42,7 +42,10 @@ function Invoke-MaesterPreProvision {
     [switch]$RequireGit,
 
     [Parameter(Mandatory = $false)]
-    [switch]$RequireAdopsModule
+    [switch]$RequireAdopsModule,
+
+    [scriptblock]$BeforeOwnership,
+    [switch]$PassThru
   )
 
   # Resolve from the named environment, never ambient azd selection or a cached account.
@@ -103,12 +106,27 @@ function Invoke-MaesterPreProvision {
   $prepared = Resolve-MaesterInfrastructureContext -ProjectRoot $ProjectRoot -EnvironmentName $EnvironmentName `
     -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId -ResourceGroupName $target.resourceGroupName
   if ($prepared.values['AZURE_LOCATION'] -ine $Location) { throw 'The wizard changed the selected deployment location.' }
-  # Initialize only after all prerequisite checks and wizard validation. Its live
-  # 404 -> durable Pending -> exact PUT 201 -> Created proof is unchanged.
-  Initialize-MaesterInfrastructureOwnership -ProjectRoot $prepared.root -EnvironmentName $EnvironmentName `
+  if ($BeforeOwnership) {
+    $selectedTarget = [pscustomobject]@{
+      ProjectRoot       = $prepared.root
+      EnvironmentName   = $EnvironmentName
+      SolutionName      = $SolutionName
+      SubscriptionId    = $SubscriptionId
+      TenantId          = $TenantId
+      ResourceGroupName = $prepared.resourceGroupName
+      Location          = $Location
+    }
+    & $BeforeOwnership $selectedTarget 2>&1 | ForEach-Object {
+      if ($_ -is [System.Management.Automation.ErrorRecord]) { throw $_ }
+    }
+  }
+
+  # The initializer rereads the exact target before opening the receipt.
+  $ownership = Initialize-MaesterInfrastructureOwnership -ProjectRoot $prepared.root -EnvironmentName $EnvironmentName `
     -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId `
-    -ResourceGroupName $prepared.resourceGroupName -ExpectedLocation $Location -RequireExisting:$preserveAccess | Out-Null
+    -ResourceGroupName $prepared.resourceGroupName -ExpectedLocation $Location -RequireExisting:$preserveAccess
   Write-Host 'Maester selected-target prerequisites and infrastructure ownership preflight passed.'
+  if ($PassThru) { return $ownership }
 }
 
 Export-ModuleMember -Function Invoke-MaesterPreProvision

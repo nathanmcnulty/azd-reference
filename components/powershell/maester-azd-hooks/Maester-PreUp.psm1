@@ -12,7 +12,9 @@ function Invoke-MaesterPreUp {
     [ValidateSet('automation-account', 'function-app', 'container-app-job', 'azure-devops')]
     [string]$SolutionName,
     [switch]$RequireGit,
-    [switch]$RequireAdopsModule
+    [switch]$RequireAdopsModule,
+    [scriptblock]$BeforeOwnership,
+    [switch]$PassThru
   )
   Invoke-MaesterPreProvision @PSBoundParameters -Configure
 }
