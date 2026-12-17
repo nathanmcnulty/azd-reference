@@ -83,6 +83,15 @@ Update preup wrappers to pass `-ProjectRoot (Split-Path $PSScriptRoot -Parent)`,
 both wrappers. Remove the consumer's later duplicate infrastructure initializer.
 Synchronize canonical files and the component lock together; never patch vendors.
 
+Hooks 4.0.4 let a host supply `-BeforeOwnership` to either entrypoint. It receives
+the selected project root, environment, solution, subscription, tenant, resource
+group, and location after wizard revalidation. A host can read its provider
+inventory there and throw on incompatibility before receipt creation. Any
+earlier host guard can still run before the wizard. The shared initializer
+rereads the bound target before opening a receipt. Use `-PassThru` when the host
+needs the ownership result for later metadata; the default emits no ownership
+result.
+
 The native azd up lifecycle initializes Bicep before its provision workflow, and
 resource-group-scoped initialization can create the group. Preup must therefore
 complete prerequisite checks and receipt-backed creation first. Direct azd provision
