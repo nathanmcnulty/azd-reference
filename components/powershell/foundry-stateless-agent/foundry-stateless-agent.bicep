@@ -39,14 +39,6 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = if (enabled
     publicNetworkAccess: 'Enabled'
   }
 }
-resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = if (enabled) {
-  parent: account
-  name: projectName
-  location: location
-  tags: tags
-  identity: { type: 'SystemAssigned' }
-  properties: { displayName: projectName, description: 'Optional tool-free stateless advisory agent.' }
-}
 resource deployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01' = if (enabled) {
   parent: account
   name: modelDeploymentName
@@ -55,6 +47,18 @@ resource deployment 'Microsoft.CognitiveServices/accounts/deployments@2025-06-01
     model: { format: 'OpenAI', name: modelName, version: modelVersion }
     versionUpgradeOption: 'NoAutoUpgrade'
   }
+}
+// Wait for the model write to finish before creating another child of this account.
+resource project 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = if (enabled) {
+  parent: account
+  name: projectName
+  location: location
+  tags: tags
+  identity: { type: 'SystemAssigned' }
+  properties: { displayName: projectName, description: 'Optional tool-free stateless advisory agent.' }
+  dependsOn: [
+    deployment
+  ]
 }
 // The new project's managed identity can use models in its own new Foundry account.
 // This does not grant it access to any Microsoft 365 or solution data service.

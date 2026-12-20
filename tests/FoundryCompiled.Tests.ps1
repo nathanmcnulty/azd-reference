@@ -22,6 +22,15 @@ Describe 'Compiled optional Foundry resources' {
         $deployment.properties.versionUpgradeOption | Should -BeExactly 'NoAutoUpgrade'
         $deployment.properties.model.version | Should -BeExactly "[parameters('modelVersion')]"
     }
+    It 'waits for the exact model deployment before creating the project' {
+        $project = $template.resources | Where-Object type -eq 'Microsoft.CognitiveServices/accounts/projects'
+        $deployment = $template.resources | Where-Object type -eq 'Microsoft.CognitiveServices/accounts/deployments'
+        $modelId = "[resourceId('Microsoft.CognitiveServices/accounts/deployments', parameters('accountName'), parameters('modelDeploymentName'))]"
+        $projectId = "[resourceId('Microsoft.CognitiveServices/accounts/projects', parameters('accountName'), parameters('projectName'))]"
+
+        $project.dependsOn | Should -Contain $modelId
+        $deployment.dependsOn | Should -Not -Contain $projectId
+    }
     It 'limits role targets to the new project identity and explicitly selected setup principal' {
         $roles = @($template.resources | Where-Object type -eq 'Microsoft.Authorization/roleAssignments')
         $roles.Count | Should -Be 2
