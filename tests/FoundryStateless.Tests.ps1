@@ -77,7 +77,7 @@ Describe 'Stateless Foundry boundaries' {
         $script:receipt.status = 'Verified'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         $script:receipt.status = 'verified'
-        $script:receipt.componentVersion = '0.1.1'
+        $script:receipt.componentVersion = '0.1.2'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
     }

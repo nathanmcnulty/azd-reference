@@ -1,6 +1,6 @@
 # Optional stateless Foundry prompt agent
 
-`foundry-stateless-agent@0.1.2` is a source-only pilot. It uses the existing
+`foundry-stateless-agent@0.1.3` is a source-only pilot. It uses the existing
 component manifest, immutable source revision, SHA-256 lock, synchronization and
 drift checks. It is not a new deployment framework or a signed component release.
 Exchange is the first planned consumer; a generic report-advisory consumer is the
@@ -14,8 +14,9 @@ data minimization, authentication, reviewed configuration, lifecycle hooks,
 cost/budget policy, result storage and all domain decisions. A recommendation
 never constitutes approval or permission to change tenant policy.
 
-The Bicep module creates a new Foundry account, project and exact-version model
-deployment only when `enabled=true`. It disables local/key authentication and
+When `enabled=true`, the Bicep module creates a Foundry account and deploys the
+exact model version before creating the project. This order avoids concurrent
+writes on the same account. The module disables local/key authentication and
 uses a public authenticated endpoint; private networking is not implemented.
 The default is `gpt-6-luna`, catalog version `2026-09-22`, capacity 1 with
 `GlobalStandard`. Name, version, region, SKU and capacity are configurable; the

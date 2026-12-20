@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Create the Foundry project after the model deployment to avoid concurrent writes on the same account.
+- Sync the new immutable revision and refresh the setup receipt using exact-version readback.
+
 ## 0.1.2
 
 - Compare all setup receipt bindings as ordinal strings and reject other JSON types before transport.
