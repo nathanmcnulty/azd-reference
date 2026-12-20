@@ -134,6 +134,24 @@ Three trials on 2026-10-18 recorded distinct results with the 0.2.0 pilot:
   the tested fresh fixtures. Production workloads, scale-out timer coordination,
   and consumer adoption remain separate. [Fresh-host execution](https://github.com/nathanmcnulty/azd-reference/pull/116)
 
+**Extension bundle diagnostic, 2026-12-20.** The public CDN version index
+returned 99 entries, with no match for the original `[4.36.0,4.36.1)` range.
+The direct `4.36.0` Linux x64 and legacy ZIP URLs both returned HTTP 200,
+and GitHub lists a Linux-only release. [Bundle index](https://cdn.functions.azure.com/public/ExtensionBundles/Microsoft.Azure.Functions.ExtensionBundle/index.json) · [4.36.0 release](https://github.com/Azure/azure-functions-extension-bundles/releases/tag/4.36.0)
+
+The reviewed Functions host code probes local bundles first. When it consults
+the CDN, it filters the index using the configured range. If the index has no
+match, that path returns without attempting a ZIP download. A direct ZIP
+response shows artifact reachability, and CDN selection requires a matching
+index entry. [Local probing and download](https://github.com/Azure/azure-functions-host/blob/62bf2c59b3968ce0a27cc93b4c638b5fbfb4a89d/src/WebJobs.Script/ExtensionBundle/ExtensionBundleManager.cs#L100-L119) · [CDN version selection](https://github.com/Azure/azure-functions-host/blob/62bf2c59b3968ce0a27cc93b4c638b5fbfb4a89d/src/WebJobs.Script/ExtensionBundle/ExtensionBundleManager.cs#L301-L335)
+
+The October startup retry resolved `4.39.1` with `[4.0.0,5.0.0)` and indexed both
+PIM fixture functions with the timer disabled. The later execution trial used
+the wider range on fresh fixtures. The original trigger-sync HTTP 503 remains
+unexplained. For a recurrence, check the effective bundle range, the index seen
+by the host, local bundle availability, the resolved version, and host startup
+logs before attributing the failure. [Investigation](https://github.com/nathanmcnulty/azd-reference/issues/112)
+
 ### In-place migration and rollback
 
 Role conditions select grants for a fresh deployment; they do not delete an
