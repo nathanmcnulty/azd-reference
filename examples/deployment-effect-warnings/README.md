@@ -1,6 +1,6 @@
 # Deployment effect warning pilot
 
-Run the same offline projection as text or JSON from the reference checkout.
+Run the same offline projection as text or JSON from the reference checkout with PowerShell 7.6+.
 
 ```powershell
 ./examples/deployment-effect-warnings/Get-DeploymentEffectWarning.ps1 -Template azd-device-cleanup -Phase rerun
