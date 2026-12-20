@@ -164,3 +164,37 @@ not delete assignments automatically. [In-place migration acceptance](https://gi
 requires a separate existing-host trial that verifies state and checkpoint
 continuity, effective identity access, and exact role reconciliation through
 migration and rollback.
+
+**Existing-host migration and rollback trial, 2026-12-20.** A disposable Flex
+host moved from compatibility mode to identity-only storage and back using
+the same Function App, plan, storage account, containers, and system-assigned
+identity. Migration retained the account-scoped Storage Blob Data Contributor
+assignment until explicit removal left Storage Blob Data Owner for the
+Function identity. On rollback, compatibility redeployment restored
+Contributor, and explicit removal of the retained Owner assignment left
+Contributor alone. Before writing new synthetic state during migration and
+again during rollback, authenticated probes verified the original checkpoint
+and dead-letter state. The final reread verified the original and new
+checkpoint, dead-letter, and scheduled timer receipts.
+
+The same OneDeploy record remained active. Reads using the Function's managed
+identity returned the same package Blob name hash, content SHA-256, ETag, and
+Last-Modified in the baseline, migrated, and rolled-back configurations. The
+provider-stored archive and the submitted ZIP had different SHA-256 values.
+The readback applies to the stored Blob.
+
+Distinct scheduled timer receipts were verified in the baseline, migrated,
+and rolled-back configurations. The compatibility baseline and rollback each
+had a new scheduled receipt after the first paused runtime readback, as did an
+earlier compatibility trial. The qualifying windows with no new receipts
+lasted 85.3 seconds at baseline, 91.8 seconds in identity-only mode, and 87.5
+seconds after rollback, as measured by the controller. After reading back the
+paused setting from the runtime, check for new timer receipts across at least
+one complete schedule interval before changing storage mode or roles. If
+another receipt appears, start a fresh full interval from the next paused
+readback.
+
+Cleanup verified that the disposable resource group, Function App, plan,
+storage account, and both recorded role assignments were absent. Microsoft
+Graph readback confirmed that the system-assigned identity was absent. Broader
+REF-004 acceptance, consumer adoption, and release qualification remain open.
