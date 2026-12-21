@@ -49,7 +49,8 @@ Import-Module (Join-Path $hookRoot 'Maester-OwnershipJournal.psm1')
       return @{StatusCode=404;Value=$null}
     }
     if ($Method -ne 'GET') { throw 'Unexpected infrastructure provider request.' }
-    return @{StatusCode=if($s.ArmPresent){200}else{404};Value=$s.Group}
+    if (-not $s.ArmPresent) { return @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
+    return @{StatusCode=200;Value=$s.Group}
   }
 }
 & (Get-Module Maester-PreDownCleanup) {

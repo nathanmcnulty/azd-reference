@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.1 - 2026-12-21
+
+- Require typed ARM resource-group absence before recording a new ownership intent or creating infrastructure.
+
 ## 4.4.0 - 2026-12-21
 
 - Verify exact absence of terminal journaled ARM locks and role assignments at owned scopes before completed-down reset. Reject ambiguous JSON and non-scalar ARM subscription and azd environment identity fields.
