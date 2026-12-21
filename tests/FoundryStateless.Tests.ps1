@@ -99,7 +99,7 @@ Describe 'Stateless Foundry boundaries' {
         $script:receipt.status = 'Verified'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         $script:receipt.status = 'verified'
-        $script:receipt.componentVersion = '0.1.4'
+        $script:receipt.componentVersion = '0.1.5'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
     }
@@ -232,6 +232,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
     private readonly Exception fault;
     private readonly bool failContentDisposal;
     private readonly byte[] wireBytes;
+    private readonly bool understateContentLength;
     public int Calls { get; private set; }
     public bool Disposed { get; private set; }
     public string VersionOverride { get; private set; }
@@ -239,9 +240,12 @@ public sealed class FoundryTestHandler : HttpMessageHandler
 
     public FoundryTestHandler(int status, string body, Exception fault) : this(status, body, fault, false) { }
 
-    public FoundryTestHandler(int status, byte[] wireBytes) : this(status, null, null, false)
+    public FoundryTestHandler(int status, byte[] wireBytes) : this(status, wireBytes, false) { }
+
+    public FoundryTestHandler(int status, byte[] wireBytes, bool understateContentLength) : this(status, null, null, false)
     {
         this.wireBytes = wireBytes;
+        this.understateContentLength = understateContentLength;
     }
 
     public FoundryTestHandler(int status, string body, Exception fault, bool failContentDisposal)
@@ -262,6 +266,8 @@ public sealed class FoundryTestHandler : HttpMessageHandler
             return Task.FromException<HttpResponseMessage>(fault);
         HttpContent content = wireBytes != null ? new ByteArrayContent(wireBytes) :
             failContentDisposal ? new FaultyContent(body) : new StringContent(body);
+        if (understateContentLength)
+            content.Headers.ContentLength = 1;
         return Task.FromResult(new HttpResponseMessage(status) { Content = content });
     }
 
@@ -358,6 +364,10 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $failure | Should -Not -BeNullOrEmpty
         $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly $Stage
         $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
+        if ($Stage -eq 'response-validation') {
+            $failure.Data['AzdFoundryValidationReason'] | Should -BeExactly 'ServiceErrorPresent'
+        }
+        else { $failure.Data.Contains('AzdFoundryValidationReason') | Should -BeFalse }
         ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token'
         $script:fixtureHandler.Calls | Should -Be 1
     }
@@ -419,14 +429,20 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $failure.GetType().Name | Should -BeExactly 'AzdFoundryFailureException'
         $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly ($Stage ?? 'response-validation')
         $failure.Data['AzdFoundryHttpStatus'] | Should -Be $expectedStatus
+        $expectedKeys = @('AzdFoundryFailureStage', 'AzdFoundryHttpStatus')
+        if (($Stage ?? 'response-validation') -eq 'response-validation') {
+            $expectedKeys += 'AzdFoundryValidationReason'
+            $failure.Data['AzdFoundryValidationReason'] | Should -Not -BeNullOrEmpty
+        }
         if ($ExpectedDetail) {
+            $expectedKeys += 'AzdFoundryFailureDetail'
             $failure.Data['AzdFoundryFailureDetail'] | Should -BeExactly $ExpectedDetail
-            $failure.Data.Count | Should -Be 3
+            $failure.Data['AzdFoundryValidationReason'] | Should -BeExactly 'StatusNotCompleted'
         }
         else {
             $failure.Data.Contains('AzdFoundryFailureDetail') | Should -BeFalse
-            $failure.Data.Count | Should -Be 2
         }
+        ($failure.Data.Keys | Sort-Object) -join ',' | Should -BeExactly (($expectedKeys | Sort-Object) -join ',')
         ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token|output_tokens\W*256'
         $script:fixtureHandler.Calls | Should -Be 1
     }
@@ -457,6 +473,81 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $script:fixtureHandler.Calls | Should -Be 1
     }
 
+    It 'reports fixed validation reason <Reason> for <Case> without emitting payload or a result' -ForEach @(
+        @{ Reason = 'ResponseRootInvalid'; Case = 'a root array'; WireChange = { param($wire) "[$wire]" } }
+        @{ Reason = 'ServiceErrorPresent'; Case = 'private service error'; Set = @{ error = 'private-fixture-marker' } }
+        @{ Reason = 'StoreMissing'; Case = 'an absent store field'; Remove = 'store' }
+        @{ Reason = 'StoreTypeInvalid'; Case = 'a null store field'; Set = @{ store = $null } }
+        @{ Reason = 'StoreTypeInvalid'; Case = 'a string store field'; Set = @{ store = 'private-fixture-marker' } }
+        @{ Reason = 'StoreEnabled'; Case = 'a stored response'; Set = @{ store = $true } }
+        @{ Reason = 'BackgroundInvalid'; Case = 'an enabled background response'; Set = @{ background = $true } }
+        @{ Reason = 'BackgroundInvalid'; Case = 'a malformed background field'; Set = @{ background = @($false) } }
+        @{ Reason = 'StreamInvalid'; Case = 'an enabled stream'; Set = @{ stream = $true } }
+        @{ Reason = 'StreamInvalid'; Case = 'a malformed stream field'; Set = @{ stream = 'private-fixture-marker' } }
+        @{ Reason = 'ConversationLinked'; Case = 'an attached conversation'; Set = @{ conversation = @{ id = 'private-fixture-marker' } } }
+        @{ Reason = 'PreviousResponseLinked'; Case = 'an attached previous response'; Set = @{ previous_response_id = 'private-fixture-marker' } }
+        @{ Reason = 'StatusTypeInvalid'; Case = 'an array status'; Set = @{ status = @('completed') } }
+        @{ Reason = 'StatusTypeInvalid'; Case = 'a missing status'; Remove = 'status' }
+        @{ Reason = 'StatusNotCompleted'; Case = 'a foreign status'; Set = @{ status = 'private-fixture-marker' } }
+        @{ Reason = 'IncompleteDetailsPresent'; Case = 'contradictory incomplete details'; Set = @{ incomplete_details = @{ reason = 'private-fixture-marker' } } }
+        @{ Reason = 'AgentMetadataInvalid'; Case = 'a malformed version echo'; Set = @{ agent_reference = @{ type = 'private-fixture-marker'; name = 'fixture-agent'; version = '1' } } }
+        @{ Reason = 'OutputShapeInvalid'; Case = 'an object in place of an output array'; Set = @{ output = @{ text = 'private-fixture-marker' } } }
+        @{ Reason = 'OutputItemShapeInvalid'; Case = 'a scalar output item'; Set = @{ output = @('private-fixture-marker') } }
+        @{ Reason = 'OutputItemUnsupported'; Case = 'a tool call'; WireChange = { param($wire) $wire.Replace('"type":"message"', '"type":"function_call"') } }
+        @{ Reason = 'OutputContentInvalid'; Case = 'a refusal'; WireChange = { param($wire) $wire.Replace('"type":"output_text"', '"type":"refusal"') } }
+        @{ Reason = 'OutputEmpty'; Case = 'empty output'; Set = @{ output = @() } }
+        @{ Reason = 'OutputTooLarge'; Case = 'over 64 KiB of UTF-8 output'; OutputText = ('é' * 32769) }
+        @{ Reason = 'OutputSchemaInvalid'; Case = 'valid JSON outside the schema'; OutputText = '{"status":"private-fixture-marker"}' }
+        @{ Reason = 'OutputSchemaInvalid'; Case = 'output with duplicate keys'; OutputText = '{"status":"ready","status":"ready"}' }
+        @{ Reason = 'OutputJsonInvalid'; Case = 'schema-valid output exceeds the separate JSON nesting bound'; DeepOutput = $true }
+        @{ Reason = 'UsageShapeInvalid'; Case = 'a scalar usage value'; Set = @{ usage = 'private-fixture-marker' } }
+        @{ Reason = 'UsageTokenTypeInvalid'; Case = 'a usage object missing a token count'; Set = @{ usage = @{ output_tokens = 5; total_tokens = 7 } } }
+        @{ Reason = 'UsageTokenTypeInvalid'; Case = 'a string token count'; Set = @{ usage = @{ input_tokens = 'private-fixture-marker'; output_tokens = 5; total_tokens = 7 } } }
+        @{ Reason = 'UsageTokenNegative'; Case = 'a negative token count'; Set = @{ usage = @{ input_tokens = 2; output_tokens = 5; total_tokens = -731 } } }
+        @{ Reason = 'ResponseTooLarge'; Case = 'an oversized content length'; LargeResponse = $true }
+        @{ Reason = 'ResponseTooLarge'; Case = 'an oversized body with a misleading content length'; LargeResponse = $true; UnderstateLength = $true }
+    ) {
+        $script:fakeResponse.metadata = @{ fixture = 'private-fixture-marker' }
+        if ($Set) {
+            foreach ($key in $Set.Keys) { $script:fakeResponse[$key] = $Set[$key] }
+        }
+        if ($Remove) { $script:fakeResponse.Remove($Remove) }
+        if ($OutputText) { $script:fakeResponse.output[0].content[0].text = $OutputText }
+        if ($DeepOutput) {
+            $schema = @{ type = 'object'; additionalProperties = $false; properties = @{ status = @{ const = 'ready' }; depth = $true }; required = @('status') }
+            $script:fakeDefinition = New-AzdFoundryAgentDefinition -ModelDeployment 'gpt-6-luna' -Instructions 'Return the fixture result.' -OutputSchema $schema
+            $setupBody = @{ name = 'fixture-agent'; version = '1'; definition = $script:fakeDefinition } | ConvertTo-Json -Depth 25 -Compress
+            $script:fixtureHandler = [FoundryTestHandler]::new(200, $setupBody, $null)
+            $script:fakeReceipt = Test-AzdFoundryAgentVersion -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken
+            $script:fakeResponse.output[0].content[0].text = '{"status":"ready","depth":' + ('[' * 42) + '0' + (']' * 42) + '}'
+        }
+        if ($LargeResponse) {
+            $oversized = [Text.Encoding]::UTF8.GetBytes(('private-fixture-marker' * 52000))
+            $script:fixtureHandler = [FoundryTestHandler]::new(200, $oversized, [bool] $UnderstateLength)
+        }
+        else {
+            $wire = $script:fakeResponse | ConvertTo-Json -Depth 12 -Compress
+            if ($WireChange) { $wire = & $WireChange $wire }
+            $script:fixtureHandler = [FoundryTestHandler]::new(200, $wire, $null)
+        }
+        $failure = $null
+        $observed = [Collections.Generic.List[object]]::new()
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint *>&1 |
+                ForEach-Object { $observed.Add($_) }
+        }
+        catch { $failure = $_.Exception }
+        $failure.GetType().Name | Should -BeExactly 'AzdFoundryFailureException'
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly 'response-validation'
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be 200
+        $failure.Data['AzdFoundryValidationReason'] | Should -BeExactly $Reason
+        $failure.Data.Count | Should -Be 3
+        $observed.Count | Should -Be 0
+        ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token|-731'
+        $script:fixtureHandler.Disposed | Should -BeTrue
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
     It 'sanitizes a foreign failure tag from <Origin>' -ForEach @(
         @{ Origin = 'client creation'; Status = $null }
         @{ Origin = 'response processing'; Status = 200 }
@@ -465,6 +556,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $script:foreign.Data['AzdFoundryFailureStage'] = 'foreign-marker'
         $script:foreign.Data['AzdFoundryHttpStatus'] = 418
         $script:foreign.Data['AzdFoundryFailureDetail'] = 'max_output_tokens'
+        $script:foreign.Data['AzdFoundryValidationReason'] = 'StoreMissing'
         $script:fixtureHandler = [FoundryTestHandler]::new(200, ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress), $null)
         if ($Origin -eq 'client creation') {
             Mock -ModuleName Azd.FoundryStateless New-AzdFoundryHttpClient { throw $script:foreign }
@@ -484,6 +576,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly 'runtime-exception'
         $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
         $failure.Data.Contains('AzdFoundryFailureDetail') | Should -BeFalse
+        $failure.Data.Contains('AzdFoundryValidationReason') | Should -BeFalse
         ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|foreign-marker'
     }
 
