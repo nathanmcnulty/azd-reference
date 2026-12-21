@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8
+
+- Require HTTP 200 for stateless Responses on both routes. Reject other statuses before interpreting a response body and preserve the observed status without retrying.
+- Refresh the setup receipt through exact-version readback after synchronizing the new immutable revision.
+
 ## 0.1.7
 
 - Add an explicit named-agent route option for a missing response `store` field while preserving the outgoing `store=false` request. Record the requested value and observed echo separately.

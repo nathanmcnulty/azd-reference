@@ -445,6 +445,27 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $script:fixtureHandler.Calls | Should -Be 1
     }
 
+    It 'rejects HTTP <Status> on the <Route> Responses route with a completed-looking body and sends only one request' -ForEach @(
+        @{ Status = 206; Route = 'project' }
+        @{ Status = 206; Route = 'direct' }
+        @{ Status = 404; Route = 'project' }
+        @{ Status = 503; Route = 'direct' }
+    ) {
+        $body = $script:fakeResponse | ConvertTo-Json -Depth 10 -Compress
+        $script:fixtureHandler = [FoundryTestHandler]::new($Status, $body, $null)
+        $failure = $null
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint:($Route -eq 'direct') | Out-Null
+        }
+        catch {
+            $failure = $_.Exception
+        }
+        $failure | Should -Not -BeNullOrEmpty
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly 'http-response'
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
     It 'reports <Stage> with only a verified HTTP status when one was observed' -ForEach @(
         @{ Stage = 'http-response'; Status = 403 }
         @{ Stage = 'timeout'; Status = $null }
