@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+
+- Resolve azd environment selectors without case sensitivity, preserve an existing key spelling when writing metadata, and reject duplicate spellings before initialization or publication. Require explicit schedule evidence for hosted publication.
+
 ## 2.0.1
 
 - Assign a distinct component version to the managed bytes on Reference main after #160. The earlier reviewed pilot and the merged revision identified different managed content as 2.0.0.
