@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.2 - 2026-12-21
+
+- Add report-only journal inventories for Azure DevOps service endpoint project references and pipeline permissions, with exact observed after-state required to acknowledge a complete receipt.
+
 ## 4.3.1 - 2026-12-21
 
 - Verify the exact journal-owned Azure DevOps pipeline definition before predown allows Azure unlock or teardown.
