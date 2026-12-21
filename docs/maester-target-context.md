@@ -27,3 +27,29 @@ Consumer adoption must update host-specific Exchange call sites and their behavi
 ## Qualification boundary
 
 The offline suite executes the actual preup, subscription, token and Exchange helpers with fail-closed command doubles. It covers different ambient/default context, stale Enabled cache versus disabled ARM state, malformed and missing metadata, tenant/subscription mismatches, scoped Outlook tokens, and blocked Exchange continuation. Syntax/analyzer, component version, release-integrity and synchronization/drift checks qualify source only. Azure validation belongs to the originating session; no Azure access, real tokens, grants, resources or delivery are needed here.
+
+## Azure DevOps pipeline cleanup on the 1.x maintenance branch
+
+The setup caller records `AZDO_ORGANIZATION`, `AZDO_PROJECT`, `AZDO_PROJECT_ID`,
+`AZDO_PIPELINE_ID`, `AZDO_PIPELINE_REPOSITORY_ID` and
+`AZDO_PIPELINE_YAML_PATH`. Use exact project and repository GUIDs, a positive
+numeric definition ID and a leading slash on the case-sensitive YAML path.
+Write `AZDO_PIPELINE_CREATED=true` only after acknowledging and verifying the
+create response, or after verifying the full tuple against a retained true
+receipt. Write `false` for an adopted definition. A missing flag identifies
+legacy or unknown ownership. Store the ownership flag only after recording and
+verifying the other fields.
+
+Predown preserves definitions with adopted or unknown ownership. For an owned
+definition it verifies the exact project and reads the definition by ID,
+compares the project, repository and YAML path, and deletes only that ID.
+An unsafe or inaccessible tuple stops cleanup before provider mutations. The
+last GET and DELETE are separate provider operations. Avoid concurrent edits
+during teardown and retain the creation receipt.
+
+The backport does not write repository or service connection pipeline
+permissions. If a deployment granted individual access to the owned
+definition, verify the exact grants and unrelated permissions separately after
+deletion. Definition deletion also removes associated builds. The provider
+documentation does not establish automatic removal of individual grants.
+See [Azure DevOps definition deletion](https://learn.microsoft.com/en-us/rest/api/azure/devops/build/definitions/delete?view=azure-devops-rest-7.1).

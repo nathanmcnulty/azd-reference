@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1 - 2026-12-21
+
+- Maintenance backport for consumers on 1.0.0. Preserve adopted and legacy pipelines. Delete only a verified owned definition selected by its exact creation receipt.
+
 ## 1.0.0 - 2026-10-18
 
 - Breaking: require explicit tenant/subscription scope for token requests and an explicit TenantId for Exchange connections; remove unverified interactive Exchange fallback.
