@@ -1,5 +1,5 @@
 {
-  "componentVersion": "0.2.1",
+  "componentVersion": "0.2.2",
   "prototypeLedgerSha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b",
   "derivedFile": {
     "path": "scripts/Maester.ViewerContent.psm1",

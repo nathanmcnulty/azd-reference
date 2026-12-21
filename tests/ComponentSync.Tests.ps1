@@ -150,7 +150,7 @@ Describe 'Component synchronization' {
         $lock.components.Count | Should -Be 1
         $component = $lock.components[0]
         $component.id | Should -BeExactly 'maester-caddy-viewer'
-        $component.version | Should -BeExactly '0.2.1'
+        $component.version | Should -BeExactly '0.2.2'
         $component.sourceRevision | Should -BeExactly $initialRevision
         $component.files.Count | Should -Be 14
 
