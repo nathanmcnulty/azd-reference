@@ -53,7 +53,7 @@ function ConvertTo-AzdFoundryCanonicalJson {
     if ($Depth -gt 32) { throw 'Foundry JSON exceeds the supported nesting depth.' }
     if ($null -eq $Value) { return 'null' }
     if ($Value -is [System.Collections.IDictionary]) {
-        $keys = [string[]] @($Value.Keys)
+        $keys = [string[]] @(foreach ($entry in $Value.GetEnumerator()) { $entry.Key })
         [Array]::Sort($keys, [StringComparer]::Ordinal)
         $pairs = foreach ($key in $keys) {
             ($key | ConvertTo-Json -Compress) + ':' + (ConvertTo-AzdFoundryCanonicalJson $Value[$key] ($Depth + 1))
@@ -94,12 +94,13 @@ function Assert-AzdFoundrySchema {
     while ($pending.Count) {
         $node = $pending.Pop()
         if ($node -is [System.Collections.IDictionary]) {
-            foreach ($key in $node.Keys) {
+            foreach ($entry in $node.GetEnumerator()) {
+                $key = $entry.Key
                 if (($key -eq '$schema' -and [string]$node[$key] -cnotin @('https://json-schema.org/draft/2020-12/schema', 'http://json-schema.org/draft-07/schema#')) -or
                     $key -in @('$id', '$dynamicRef', '$recursiveRef') -or ($key -eq '$ref' -and [string]$node[$key] -notmatch '^#/\$defs/')) {
                     throw 'Output schemas may use only local #/$defs references and no $id or $dynamicRef.'
                 }
-                if ($null -ne $node[$key]) { $pending.Push($node[$key]) }
+                if ($null -ne $entry.Value) { $pending.Push($entry.Value) }
             }
         }
         elseif ($node -is [System.Collections.IEnumerable] -and $node -isnot [string]) {
@@ -126,7 +127,7 @@ function New-AzdFoundryAgentDefinition {
 
 function Assert-AzdFoundryDefinition {
     param([Parameter(Mandatory)][System.Collections.IDictionary] $Definition)
-    if (@($Definition.Keys | Where-Object { $_ -cnotin @('kind', 'model', 'instructions', 'tools', 'tool_choice', 'text') }).Count -or
+    if (@($Definition.GetEnumerator() | Where-Object { $_.Key -cnotin @('kind', 'model', 'instructions', 'tools', 'tool_choice', 'text') }).Count -or
         $Definition['kind'] -cne 'prompt' -or @($Definition['tools']).Count -ne 0 -or $Definition['tool_choice'] -cne 'none') {
         throw 'Only a minimal prompt definition without tools is supported.'
     }
@@ -324,19 +325,21 @@ function Test-AzdFoundryAgentVersion {
         throw 'Foundry agent readback did not identify the exact requested name and version.'
     }
     $remote = $actual['definition']
-    foreach ($key in $Definition.Keys) {
-        if (-not [string]::Equals((ConvertTo-AzdFoundryCanonicalJson $remote[$key]), (ConvertTo-AzdFoundryCanonicalJson $Definition[$key]), [StringComparison]::Ordinal)) {
+    $reviewedNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $Definition.GetEnumerator()) {
+        [void] $reviewedNames.Add($entry.Key)
+        if (-not [string]::Equals((ConvertTo-AzdFoundryCanonicalJson $remote[$entry.Key]), (ConvertTo-AzdFoundryCanonicalJson $entry.Value), [StringComparison]::Ordinal)) {
             throw 'Foundry agent definition readback differs from the reviewed definition.'
         }
     }
     # Fail closed on newly surfaced behavior until the component explicitly reviews it.
-    foreach ($key in $remote.Keys) {
-        if (-not $Definition.Contains($key) -and $null -ne $remote[$key]) {
+    foreach ($entry in $remote.GetEnumerator()) {
+        if (-not $reviewedNames.Contains($entry.Key) -and $null -ne $entry.Value) {
             throw 'Foundry agent readback contains an unreviewed definition property.'
         }
     }
     return [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.6'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.7'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -404,12 +407,26 @@ function Test-AzdFoundryTokenLimit {
 }
 
 function Get-AzdFoundryEnvelopeValidationReason {
-    param([System.Collections.IDictionary] $Response)
+    param([System.Collections.IDictionary] $Response, [switch] $AllowMissingStoreEcho)
 
     if ($null -ne $Response['error']) { return [AzdFoundryValidationReason]::ServiceErrorPresent }
-    if (-not $Response.Contains('store')) { return [AzdFoundryValidationReason]::StoreMissing }
-    if ($Response['store'] -isnot [bool]) { return [AzdFoundryValidationReason]::StoreTypeInvalid }
-    if ($Response['store']) { return [AzdFoundryValidationReason]::StoreEnabled }
+    $storeKey = $null
+    foreach ($entry in $Response.GetEnumerator()) {
+        if ([string]::Equals($entry.Key, 'store', [StringComparison]::OrdinalIgnoreCase)) {
+            $storeKey = $entry.Key
+            break
+        }
+    }
+    if ($null -eq $storeKey) {
+        if (-not $AllowMissingStoreEcho) { return [AzdFoundryValidationReason]::StoreMissing }
+    }
+    else {
+        if (-not [string]::Equals($storeKey, 'store', [StringComparison]::Ordinal)) {
+            return [AzdFoundryValidationReason]::StoreMissing
+        }
+        if ($Response['store'] -isnot [bool]) { return [AzdFoundryValidationReason]::StoreTypeInvalid }
+        if ($Response['store']) { return [AzdFoundryValidationReason]::StoreEnabled }
+    }
     if ($null -ne $Response['background'] -and ($Response['background'] -isnot [bool] -or $Response['background'])) {
         return [AzdFoundryValidationReason]::BackgroundInvalid
     }
@@ -432,13 +449,17 @@ function Invoke-AzdFoundryStatelessResponse {
         [Parameter(Mandatory)][System.Collections.IDictionary] $VerificationReceipt,
         [Parameter(Mandatory)][ValidateLength(1, 65536)][string] $InputText,
         [ValidateRange(256, 8192)][int] $MaxOutputTokens = 2048,
-        [switch] $UseAgentEndpoint
+        [switch] $UseAgentEndpoint,
+        [switch] $AllowMissingStoreEcho
     )
+    if ($AllowMissingStoreEcho -and -not $UseAgentEndpoint) {
+        throw '-AllowMissingStoreEcho requires -UseAgentEndpoint.'
+    }
     if ([Text.Encoding]::UTF8.GetByteCount($InputText) -gt 65536) { throw 'Input exceeds 65536 UTF-8 bytes.' }
     $endpoint = Resolve-AzdFoundryProjectEndpoint $ProjectEndpoint
     Assert-AzdFoundryDefinition $Definition
     $expected = [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.6'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.7'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -471,7 +492,7 @@ function Invoke-AzdFoundryStatelessResponse {
         if ($response -isnot [System.Collections.IDictionary]) {
             throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Reason ResponseRootInvalid -Message 'Foundry returned an unexpected response shape.')
         }
-        $envelopeReason = Get-AzdFoundryEnvelopeValidationReason $response
+        $envelopeReason = Get-AzdFoundryEnvelopeValidationReason -Response $response -AllowMissingStoreEcho:$AllowMissingStoreEcho
         $reason = if ($envelopeReason -ne [AzdFoundryValidationReason]::None) { $envelopeReason }
         elseif ($response['status'] -isnot [string]) { [AzdFoundryValidationReason]::StatusTypeInvalid }
         elseif (-not (Test-AzdFoundryWireString $response['status'] 'completed')) { [AzdFoundryValidationReason]::StatusNotCompleted }
@@ -479,7 +500,7 @@ function Invoke-AzdFoundryStatelessResponse {
         else { [AzdFoundryValidationReason]::None }
         if ($reason -ne [AzdFoundryValidationReason]::None) {
             $detail = [AzdFoundryFailureDetail]::None
-            if ($reason -eq [AzdFoundryValidationReason]::StatusNotCompleted -and
+            if ($reason -eq [AzdFoundryValidationReason]::StatusNotCompleted -and $response['store'] -is [bool] -and -not $response['store'] -and
                 (Test-AzdFoundryTokenLimit -Response $response -AgentName $AgentName -AgentVersion $AgentVersion)) {
                 $detail = [AzdFoundryFailureDetail]::MaxOutputTokens
             }
@@ -536,7 +557,8 @@ function Invoke-AzdFoundryStatelessResponse {
         $receipt.status = 'completed'
         $receipt['inputSha256'] = Get-AzdFoundryTextHash $InputText
         $receipt['outputSha256'] = Get-AzdFoundryTextHash $outputText
-        $receipt['store'] = $false
+        $receipt['requestStore'] = $body.store
+        $receipt['store'] = $response['store']
         $receipt['serviceAgentVersion'] = $serviceAgentVersion
         if ($code -ge 100) { $receipt['httpStatus'] = $code }
         if ($null -ne $response['usage']) {
