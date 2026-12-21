@@ -177,6 +177,55 @@ function Read-MaesterInfrastructureReceipt {
   if (-not [IO.File]::Exists($Session.path)) { return $null }
   if ((Get-Item -LiteralPath $Session.path).Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
   $json = [IO.File]::ReadAllText($Session.path)
+  ConvertFrom-MaesterInfrastructureReceipt $json $Session.context
+}
+
+function Get-MaesterRecoveryReview {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][byte[]]$Snapshot,
+    [Parameter(Mandatory)][string]$EnvironmentName,
+    [Parameter(Mandatory)][string]$SolutionName,
+    [Parameter(Mandatory)][guid]$TenantId,
+    [Parameter(Mandatory)][guid]$SubscriptionId,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.()-]+$')][string]$ResourceGroupName,
+    [Parameter(Mandatory)][guid]$OwnershipId,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash
+  )
+  $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingReceipt'; SnapshotSha256 = $null }
+  if ($null -eq $Snapshot) { return [pscustomobject]$result }
+  if ($Snapshot.Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
+  $bytes = $Snapshot.Clone()
+  $result.SnapshotSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+  $context = @{ binding = @{
+    environmentName = $EnvironmentName; solutionName = $SolutionName
+    tenantId = $TenantId.ToString(); subscriptionId = $SubscriptionId.ToString()
+    resourceGroupId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName"
+  } }
+  try {
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $receipt = ConvertFrom-MaesterInfrastructureReceipt $json $context
+  } catch {
+    # Parser errors may include protected input.
+    $result.Reason = 'InvalidOrMismatchedReceipt'
+    return [pscustomobject]$result
+  }
+  $result.Reason = if ($receipt.ownershipId -cne $OwnershipId.ToString() -or $receipt.sourceHash -ine $SourceHash) {
+    'EvidenceConflict'
+  } elseif ($receipt.state -ceq 'Pending') {
+    'UncertainCreate'
+  } elseif ($receipt.state -ceq 'Created') {
+    'IncompleteInventory'
+  } elseif ($receipt.lockStates.Values -contains 'PendingRemoval') {
+    'UncertainLockRemoval'
+  } else {
+    'RequiresJournalAndProviderReview'
+  }
+  return [pscustomobject]$result
+}
+
+function ConvertFrom-MaesterInfrastructureReceipt {
+  param([string]$json, $Context)
   $document = [Text.Json.JsonDocument]::Parse($json)
   try {
     if ($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'Infrastructure receipt must be a JSON object.' }
@@ -192,7 +241,7 @@ function Read-MaesterInfrastructureReceipt {
     Assert-UniqueKeys $document.RootElement
   } finally { $document.Dispose() }
   $receipt = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String -Depth 12 -ErrorAction Stop
-  Assert-MaesterInfrastructureReceipt $receipt $Session.context
+  Assert-MaesterInfrastructureReceipt $receipt $Context
   return $receipt
 }
 
@@ -481,4 +530,4 @@ function Resolve-MaesterInfrastructureBinding {
   } finally { $session.lock.Dispose() }
 }
 
-Export-ModuleMember -Function Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks
+Export-ModuleMember -Function Get-MaesterRecoveryReview, Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks

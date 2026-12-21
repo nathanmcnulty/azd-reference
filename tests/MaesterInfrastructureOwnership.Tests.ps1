@@ -77,6 +77,44 @@ Describe 'Fresh dedicated resource-group ownership' {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     Remove-Variable InfrastructureTestState -Scope Global -ErrorAction SilentlyContinue
   }
+  It 'reviews <state> twice without replay or checkpoint changes' -ForEach @(
+    @{ state = 'Pending'; reason = 'UncertainCreate' }
+    @{ state = 'Created'; reason = 'IncompleteInventory' }
+    @{ state = 'Ready'; reason = 'RequiresJournalAndProviderReview' }
+  ) {
+    if ($state -eq 'Pending') {
+      $global:InfrastructureTestState.CreateThrow = $true
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw
+    } elseif ($state -eq 'Ready') {
+      Complete-TestInfrastructure
+    } else {
+      Initialize-MaesterInfrastructureOwnership @parameters | Out-Null
+    }
+    $global:InfrastructureTestState.Requests.Clear()
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $review = $parameters.Clone()
+    $review.Remove('ProjectRoot')
+    $review.ResourceGroupName = 'rg-fresh'
+    $review.SourceHash = $receipt.sourceHash
+    $review.OwnershipId = $receipt.ownershipId
+    $snapshot = [IO.File]::ReadAllBytes($receiptPath)
+    $digest = (Get-FileHash -LiteralPath $receiptPath).Hash
+    foreach ($attempt in 1..2) {
+      $result = Get-MaesterRecoveryReview @review -Snapshot $snapshot
+      $result.Status | Should -BeExactly 'Blocked'
+      $result.Reason | Should -BeExactly $reason
+      $result.SnapshotSha256 | Should -Be $digest
+    }
+    (Get-MaesterRecoveryReview @review -Snapshot $null).Reason | Should -Be 'MissingReceipt'
+    (Get-MaesterRecoveryReview @review -Snapshot @(123)).Reason | Should -Be 'InvalidOrMismatchedReceipt'
+    $review.OwnershipId = [guid]::NewGuid()
+    (Get-MaesterRecoveryReview @review -Snapshot $snapshot).Reason | Should -Be 'EvidenceConflict'
+    $review.EnvironmentName = 'Fresh'
+    (Get-MaesterRecoveryReview @review -Snapshot $snapshot).Reason | Should -Be 'InvalidOrMismatchedReceipt'
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    (Get-FileHash -LiteralPath $receiptPath).Hash | Should -Be $digest
+  }
+
 
   It 'checkpoints absence and exact HTTP 201 before owning a newly created group' {
     $result = Initialize-MaesterInfrastructureOwnership @parameters

@@ -106,3 +106,23 @@ must show the supported recovery path, preserved shared resources and setup
 client, and retained evidence through repetition. Record any manual lab cleanup
 separately from the qualification result. Reference #135 remains open until
 the required evidence exists.
+
+## Offline infrastructure triage (hooks 4.1.0)
+
+Import the infrastructure ownership module and pass a protected UTF-8 snapshot
+without a BOM to the review command. Supply the original binding and evidence
+independently of the snapshot being reviewed.
+
+```powershell
+Get-MaesterRecoveryReview -Snapshot ([IO.File]::ReadAllBytes($snapshotPath)) `
+  -TenantId $tenant -SubscriptionId $subscription -EnvironmentName $environment `
+  -SolutionName $solution -ResourceGroupName $group -OwnershipId $originalId `
+  -SourceHash $originalInfrastructureHash
+```
+
+Use a null snapshot for a missing receipt. Retain the original bytes separately.
+The SHA-256 identifies those bytes only. A valid structure cannot authenticate
+a receipt. Every result blocks writes, including Ready, which cannot establish
+terminal down. Stop on errors. Cancellation requires no rollback and the same
+snapshot can be reviewed again. This step does not read provider state or the
+setup journal, switch generations, approve actions, or enable adoption.
