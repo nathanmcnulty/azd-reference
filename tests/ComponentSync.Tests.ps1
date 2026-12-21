@@ -149,7 +149,7 @@ Describe 'Component synchronization' {
         $lock.components.Count | Should -Be 1
         $component = $lock.components[0]
         $component.id | Should -BeExactly 'maester-caddy-viewer'
-        $component.version | Should -BeExactly '0.2.0'
+        $component.version | Should -BeExactly '0.2.1'
         $component.sourceRevision | Should -BeExactly $initialRevision
         $component.files.Count | Should -Be 14
 
@@ -181,9 +181,11 @@ Describe 'Component synchronization' {
             $record = @($component.files | Where-Object target -CEQ $target)
             $record.Count | Should -Be 1
             $expectedHash = $file.sha256
-            if ($file.path -ceq $derived.path) {
-                $derived.prototypeSha256 | Should -BeExactly $file.sha256
-                $expectedHash = $derived.sha256
+            foreach ($derivedInput in @($derived, $policyLedger.buildRecipe)) {
+                if ($file.path -ceq $derivedInput.path) {
+                    $derivedInput.prototypeSha256 | Should -BeExactly $file.sha256
+                    $expectedHash = $derivedInput.sha256
+                }
             }
             $record[0].sha256 | Should -BeExactly $expectedHash
             (Get-FileHash -LiteralPath (Join-Path $consumer $target)).Hash.ToLowerInvariant() |
@@ -195,6 +197,13 @@ Describe 'Component synchronization' {
         $contentSource | Should -Match ([regex]::Escape($policyLedger.maester230.projectedModuleSha256Base64))
 
         $dockerfile = Join-Path $vendorRoot 'viewer/Dockerfile'
+        $policyLedger.buildRecipe.path | Should -BeExactly 'viewer/Dockerfile'
+        $recipe = Get-Content -LiteralPath $dockerfile -Raw
+        $recipe | Should -Match '(?m)^ARG MAESTER_VERSION=2\.2\.0$'
+        $packagePin = [regex]::Escape($policyLedger.maester230.packageSha256)
+        $templatePin = [regex]::Escape($policyLedger.maester230.templateSha256)
+        $recipe.Replace('\', '') | Should -Match "2\.3\.0\)\s*package_sha=$packagePin;\s*template_sha=$templatePin\s*;;"
+        $recipe | Should -Match "Unsupported Maester viewer template version\.' >&2; exit 1"
         $copySources = @(
             foreach ($line in Get-Content -LiteralPath $dockerfile) {
                 if ($line -cmatch '^COPY (?<paths>[^-].*) \S+$') {
