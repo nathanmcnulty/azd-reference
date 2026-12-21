@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.0 - 2026-12-21
+
+- Record verified terminal down evidence and allow another generation when the previous infrastructure and empty setup journal are reconciled. Generation-aware setup and cleanup use an exact infrastructure ownership ID.
+
 ## 4.2.0 - 2026-12-21
 
 - Add an explicit, approval-bound switch for an interrupted infrastructure-only generation. Preserve the predecessor receipt and require a new create proof for the successor.

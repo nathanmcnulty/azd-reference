@@ -28,7 +28,7 @@ class MaesterOwnershipJournalSession : System.IDisposable {
 $script:JournalMaximumBytes = 2MB
 $script:JournalMaximumRecords = 512
 $script:JournalBindingFields = @('environmentName', 'tenantId', 'subscriptionId', 'solutionName', 'resourceGroupId', 'setupClientId')
-$script:JournalOptionalBindingFields = @('runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
+$script:JournalOptionalBindingFields = @('infrastructureOwnershipId', 'runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
 $script:JournalKindContracts = @{
   GraphAppRoleAssignment = @{ expected = @('principalId', 'resourceId', 'appRoleId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
   DirectoryRoleAssignment = @{ expected = @('principalId', 'roleDefinitionId', 'directoryScopeId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
@@ -176,6 +176,7 @@ function Assert-MaesterJournalSession {
   $binding = ConvertFrom-Json -InputObject $Session.BindingJson -AsHashtable -DateKind String -Depth 16 -ErrorAction Stop
   Assert-MaesterJournalBinding $binding
   $expected = Join-Path $Session.Root ".azure/$($binding.environmentName)/maester-setup-ownership.json"
+  if ($binding.Contains('infrastructureOwnershipId')) { $expected += ".$(([guid]$binding.infrastructureOwnershipId).ToString('N'))" }
   if ($expected -cne $Session.JournalPath) { throw 'Ownership journal session path binding changed.' }
   Assert-MaesterJournalSafePath $Session.JournalPath
   Assert-MaesterJournalSafePath "$($Session.JournalPath).lock"
@@ -561,7 +562,6 @@ function Open-MaesterOwnershipJournal {
   Assert-MaesterJournalSafePath $root
   $path = Join-Path $root ".azure/$($bindingCopy.environmentName)/maester-setup-ownership.json"
   Assert-MaesterJournalSafePath $path
-  if ($RequireExisting -and -not [IO.File]::Exists($path)) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
   [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
   Assert-MaesterJournalSafePath $path
   $lockPath = "$path.lock"
@@ -575,17 +575,49 @@ function Open-MaesterOwnershipJournal {
       Start-Sleep -Milliseconds ([Math]::Min(50, [Math]::Max(1, $LockTimeoutMilliseconds - $watch.ElapsedMilliseconds)))
     }
   } while ($null -eq $lock)
-  $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
+  $session = $null
   try {
-    $generationPath = Join-Path ([IO.Path]::GetDirectoryName($path)) 'maester-infrastructure-ownership.json.generation'
+    $directory = [IO.Path]::GetDirectoryName($path)
+    $infrastructurePath = Join-Path $directory 'maester-infrastructure-ownership.json'
+    $generationPath = "$infrastructurePath.generation"
     Assert-MaesterJournalSafePath $generationPath
-    if (Test-Path -LiteralPath $generationPath) { throw 'Legacy ownership journal binding cannot open a switched infrastructure generation.' }
+    Assert-MaesterJournalSafePath "$infrastructurePath.terminal"
+    if (Test-Path -LiteralPath $generationPath) {
+      if (-not $bindingCopy.Contains('infrastructureOwnershipId')) { throw 'Legacy ownership journal binding cannot open a switched infrastructure generation.' }
+      $infra = Import-Module (Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1') -PassThru -ErrorAction Stop
+      $generation = & $infra {
+        param($Root,$Binding,[bool]$Setup)
+        $context = @{ root = $Root; binding = [ordered]@{
+          environmentName = $Binding.environmentName; solutionName = $Binding.solutionName
+          tenantId = $Binding.tenantId; subscriptionId = $Binding.subscriptionId; resourceGroupId = $Binding.resourceGroupId
+        } }
+        $active = Resolve-MaesterInfrastructureGeneration $context
+        $receipt = Read-MaesterInfrastructureReceipt $active
+        if (-not $receipt -or $receipt.state -cne 'Ready' -or -not $receipt.externalSetupStarted -or
+            $receipt.ownershipId -cne $Binding.infrastructureOwnershipId) { throw 'The setup journal does not bind the current ready infrastructure generation.' }
+        if ($Binding.Contains('runtimeResourceId') -ne $Binding.Contains('runtimePrincipalId')) { throw 'Generation-aware runtime binding requires both the resource and principal IDs.' }
+        if ($Binding.Contains('runtimeResourceId')) {
+          Assert-MaesterGenerationRuntime $context $receipt $Binding.runtimeResourceId $Binding.runtimePrincipalId -VerifyLive:$Setup
+        }
+        $active.generation.generationId
+      } $root $bindingCopy (-not $RequireExisting)
+      $path += ".$generation"
+      $infrastructurePath += ".$generation"
+      Assert-MaesterJournalSafePath "$infrastructurePath.terminal"
+    } elseif ($bindingCopy.Contains('infrastructureOwnershipId')) {
+      throw 'A generation binding requires an active infrastructure generation checkpoint.'
+    }
+    if (Test-Path -LiteralPath "$infrastructurePath.terminal") { throw 'The selected ownership generation is completed down.' }
+    $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
     Assert-MaesterJournalSession $session | Out-Null
     if ([IO.File]::Exists($path)) { Read-MaesterJournalFile $session | Out-Null }
-    elseif ($RequireExisting) { throw 'Ownership journal disappeared while opening its lifecycle lock.' }
+    elseif ($RequireExisting) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
     else { Write-MaesterJournalFile $session @{ schemaVersion = '1.0'; binding = $bindingCopy; records = @() } }
     return $session
-  } catch { $session.Dispose(); throw }
+  } catch {
+    if ($session) { $session.Dispose() } else { $lock.Dispose() }
+    throw
+  }
 }
 
 function Get-MaesterOwnershipJournal {

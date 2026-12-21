@@ -177,7 +177,32 @@ The first subsequent initialization takes both locks again and rejects any
 new external setup journal. It requires fresh authoritative group absence
 and a new HTTP 201 create proof with the successor ID.
 
-This slice blocks external setup on the successor and does not handle
-completed down, uncertain creates, lost receipts, or adoption. Those paths
-still require generation-aware bindings in setup and teardown callers,
-verification of every external target, and separate approval.
+The initial infrastructure-only switch preserves the blocked result for
+uncertain creates, lost receipts, and adoption.
+
+### Completed-down reset and generation-aware setup
+
+Postdown records terminal evidence for a Ready infrastructure receipt once
+ARM confirms typed absence and the original source and locks reconcile.
+An environment with external setup can qualify for this terminal checkpoint
+when its exact generation-bound setup journal is empty. A journal containing
+provider operations remains a separate external-reconciliation case, including
+deleted-only journals. Previous credentials and shared objects remain protected.
+
+Prepare the setup plan against the ownership ID returned by
+`Resolve-MaesterInfrastructureBinding`. Carry that exact ID through approval
+and pass it to `Register-MaesterExternalSetupStarted -ExpectedInfrastructureOwnershipId`.
+Set the returned `InfrastructureOwnershipId` as `infrastructureOwnershipId`
+in the journal binding. The journal routes to the current generation while
+holding the shared setup lock. Writable setup opens verify any recorded
+runtime resource and principal against the approved inventory and provider.
+Legacy workspaces retain the original binding. Host wrappers need explicit
+adoption before running setup after a switch.
+
+Use the same reviewed switch command after terminal down. Terminal evidence
+binds the retained receipt and, where present, the empty setup journal by
+their original byte digests. Both lifecycle locks exclude setup writers
+during the change. Each further switch records an immutable checkpoint next
+to its predecessor, preserving the earlier checkpoints and the exact
+successor approval. Postdown and normal initialization select the active
+generation from that chain.

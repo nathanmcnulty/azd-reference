@@ -113,33 +113,53 @@ function Open-MaesterInfrastructureReceipt {
   catch { throw 'Another infrastructure ownership operation holds the lifecycle lock.' }
   try {
     if (-not $IsWindows) { [IO.File]::SetUnixFileMode("$path.lock", [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite) }
-    $session = @{ path = $path; predecessorPath = $path; generationPath = "$path.generation"; lock = $lock; context = $Context; generation = $null }
-    Assert-MaesterInfrastructurePath $session.generationPath
-    if ([IO.Directory]::Exists($session.generationPath)) { throw 'The infrastructure generation checkpoint path is occupied.' }
-    if ([IO.File]::Exists($session.generationPath)) {
-      $generation = ConvertFrom-MaesterInfrastructureJson (Read-MaesterInfrastructureSnapshot $session.generationPath 4096).Json
-      Assert-MaesterInfrastructureFields $generation @('schemaVersion','generationId','predecessorSha256','planHash','operatorId','expiresUtc')
-      if (-not [object]::Equals($generation.schemaVersion, 1L) -or
-          $generation.generationId -isnot [string] -or $generation.generationId -cnotmatch '\A[0-9a-f]{32}\z' -or
-          $generation.predecessorSha256 -isnot [string] -or $generation.predecessorSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
-          $generation.planHash -isnot [string] -or $generation.planHash -cnotmatch '\A[0-9a-f]{64}\z' -or
-          $generation.operatorId -isnot [string] -or $generation.operatorId -cnotmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
-          $generation.expiresUtc -isnot [string] -or $generation.expiresUtc -cnotmatch '\A[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}\.[0-9]{7}\+00:00\z') {
-        throw 'Infrastructure generation checkpoint is malformed.'
-      }
-      $predecessor = Get-MaesterGenerationPredecessor $session
-      if ($predecessor.Sha256 -cne $generation.predecessorSha256) { throw 'The retained infrastructure predecessor changed.' }
-      $plan = New-MaesterInfrastructureGenerationPlan $Context $predecessor $generation.operatorId $generation.generationId $generation.expiresUtc
-      if ((Get-MaesterInfrastructureHash (ConvertTo-Json -InputObject $plan -Depth 8 -Compress)) -cne $generation.planHash) {
-        throw 'Infrastructure generation checkpoint does not match the approved plan.'
-      }
-      $session.generation = $generation
-      $session.predecessorSourceHash = $predecessor.Receipt.sourceHash
-      $session.path = "$path.$($generation.generationId)"
-      Assert-MaesterInfrastructurePath $session.path
-    }
+    $session = Resolve-MaesterInfrastructureGeneration $Context
+    $session.lock = $lock
     return $session
   } catch { $lock.Dispose(); throw }
+}
+
+# The caller holds either lifecycle lock. Switches acquire infrastructure then journal.
+function Resolve-MaesterInfrastructureGeneration {
+  param($Context)
+  $path = Join-Path $Context.root ".azure/$($Context.binding.environmentName)/$script:InfrastructureReceiptName"
+  $session = @{ path = $path; predecessorPath = $path; generationPath = "$path.generation"; context = $Context; generation = $null; lastPlanHash = $null }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  Assert-MaesterInfrastructurePath $session.generationPath
+  if ([IO.Directory]::Exists($session.generationPath)) { throw 'The infrastructure generation checkpoint path is occupied.' }
+  while ([IO.File]::Exists($session.generationPath)) {
+    $generation = ConvertFrom-MaesterInfrastructureJson (Read-MaesterInfrastructureSnapshot $session.generationPath 4096).Json
+    $fields = @('schemaVersion','generationId','predecessorSha256','planHash','operatorId','expiresUtc')
+    if ([object]::Equals($generation.schemaVersion, 2L)) { $fields += 'terminalSha256' }
+    Assert-MaesterInfrastructureFields $generation $fields
+    if (($generation.schemaVersion -isnot [long] -or $generation.schemaVersion -notin @(1L,2L)) -or
+        $generation.generationId -isnot [string] -or $generation.generationId -cnotmatch '\A[0-9a-f]{32}\z' -or
+        $generation.predecessorSha256 -isnot [string] -or $generation.predecessorSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $generation.planHash -isnot [string] -or $generation.planHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $generation.operatorId -isnot [string] -or $generation.operatorId -cnotmatch '\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z' -or
+        $generation.expiresUtc -isnot [string] -or $generation.expiresUtc -cnotmatch '\A[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}\.[0-9]{7}\+00:00\z') {
+      throw 'Infrastructure generation checkpoint is malformed.'
+    }
+    $predecessor = Get-MaesterGenerationPredecessor $session
+    if (($generation.schemaVersion -eq 2 -and ($generation.terminalSha256 -isnot [string] -or $generation.terminalSha256 -cne $predecessor.TerminalSha256)) -or
+        ($generation.schemaVersion -eq 1 -and $predecessor.TerminalSha256)) { throw 'Generation checkpoint terminal proof differs.' }
+    if (-not $seen.Add($generation.generationId)) { throw 'Infrastructure generation chain contains a cycle.' }
+    if ($predecessor.Sha256 -cne $generation.predecessorSha256) { throw 'The retained infrastructure predecessor changed.' }
+    $plan = New-MaesterInfrastructureGenerationPlan $Context $predecessor $generation.operatorId $generation.generationId $generation.expiresUtc
+    if ((Get-MaesterInfrastructureHash (ConvertTo-Json -InputObject $plan -Depth 8 -Compress)) -cne $generation.planHash) {
+      throw 'Infrastructure generation checkpoint does not match the approved plan.'
+    }
+    $session.generation = $generation
+    $session.lastPlanHash = $generation.planHash
+    $session.predecessorSourceHash = $predecessor.Receipt.sourceHash
+    $session.path = "$path.$($generation.generationId)"
+    Assert-MaesterInfrastructurePath $session.path
+    $session.predecessorPath = $session.path
+    $session.generationPath = "$($session.path).generation"
+    Assert-MaesterInfrastructurePath $session.generationPath
+    if ([IO.Directory]::Exists($session.generationPath)) { throw 'The infrastructure generation checkpoint path is occupied.' }
+  }
+  return $session
 }
 
 function Assert-MaesterInfrastructureFields {
@@ -197,11 +217,12 @@ function Assert-MaesterInfrastructureReceipt {
 }
 
 function Read-MaesterInfrastructureReceipt {
-  param($Session)
+  param($Session, [switch]$IncludeSnapshot)
   Assert-MaesterInfrastructurePath $Session.path
   if (-not [IO.File]::Exists($Session.path)) { return $null }
   if ((Get-Item -LiteralPath $Session.path).Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
-  $json = [IO.File]::ReadAllText($Session.path)
+  $snapshot = if ($IncludeSnapshot) { Read-MaesterInfrastructureSnapshot $Session.path 256KB }
+  $json = if ($IncludeSnapshot) { $snapshot.Json } else { [IO.File]::ReadAllText($Session.path) }
   $receipt = ConvertFrom-MaesterInfrastructureReceipt $json $Session.context
   if ($Session.generation -and $receipt.ownershipId -cne [guid]::ParseExact($Session.generation.generationId, 'N').ToString()) {
     throw 'The successor receipt belongs to a different infrastructure generation.'
@@ -209,6 +230,7 @@ function Read-MaesterInfrastructureReceipt {
   if ($Session.generation -and $receipt.sourceHash -cne $Session.predecessorSourceHash) {
     throw 'The successor receipt sources differ from the approved generation.'
   }
+  if ($IncludeSnapshot) { return @{ Receipt = $receipt; Sha256 = $snapshot.Sha256 } }
   return $receipt
 }
 
@@ -368,14 +390,76 @@ function Read-MaesterInfrastructureSnapshot {
   }
 }
 
+function Assert-MaesterGenerationRuntime {
+  param($Context, $Receipt, [string]$ResourceId, [string]$PrincipalId, [switch]$VerifyLive)
+  if ($ResourceId -inotIn $Receipt.resourceIds) { throw 'The runtime is outside the approved infrastructure generation inventory.' }
+  if (-not $VerifyLive) { return }
+  $api = switch -Regex ($ResourceId) {
+    '/providers/Microsoft.Web/sites/[^/]+$' { '2023-12-01' }
+    '/providers/Microsoft.Automation/automationAccounts/[^/]+$' { '2023-11-01' }
+    '/providers/Microsoft.App/jobs/[^/]+$' { '2024-03-01' }
+    default { throw 'The runtime type is unsupported for generation-aware setup.' }
+  }
+  Get-AzCliSubscriptionContext -SubscriptionId $Context.binding.subscriptionId -TenantId $Context.binding.tenantId | Out-Null
+  $runtime = Invoke-MaesterInfrastructureArm $Context GET "${ResourceId}?api-version=$api"
+  if (-not (Test-MaesterInfrastructureGroupId $runtime.Value $ResourceId) -or $runtime.StatusCode -ne 200 -or
+      $runtime.Value['identity'] -isnot [Collections.IDictionary] -or
+      $runtime.Value['identity']['principalId'] -isnot [string] -or $runtime.Value['identity']['principalId'] -ine $PrincipalId -or
+      $runtime.Value['identity']['tenantId'] -isnot [string] -or $runtime.Value['identity']['tenantId'] -ine $Context.binding.tenantId) {
+    throw 'The live runtime identity differs from the approved setup binding.'
+  }
+}
+
+function Get-MaesterGenerationJournalPath {
+  param($Session)
+  $path = Join-Path ([IO.Path]::GetDirectoryName($Session.path)) 'maester-setup-ownership.json'
+  if ($Session.generation) { $path += ".$($Session.generation.generationId)" }
+  Assert-MaesterInfrastructurePath $path
+  return $path
+}
+
+function Read-MaesterTerminalSetupJournal {
+  param($Session, $Receipt, $ExpectedBinding)
+  if (-not $Session.generation) { throw 'A terminal setup journal requires an explicit infrastructure generation.' }
+  $path = Get-MaesterGenerationJournalPath $Session
+  $snapshot = Read-MaesterInfrastructureSnapshot $path 2MB
+  $untrusted = ConvertFrom-MaesterInfrastructureJson $snapshot.Json
+  $binding = $untrusted['binding']
+  if ($binding -isnot [Collections.IDictionary] -or
+      -not [object]::Equals($binding['infrastructureOwnershipId'], $Receipt.ownershipId)) { throw 'Completed-down journal binds a different generation.' }
+  foreach ($key in $Session.context.binding.Keys) {
+    if (-not [object]::Equals($binding[$key], $Session.context.binding[$key])) { throw 'Completed-down journal binding differs from the exact infrastructure scope.' }
+  }
+  if ($null -eq $ExpectedBinding) { $ExpectedBinding = $binding }
+  $module = Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -PassThru -ErrorAction Stop
+  $journal = & $module { param($Json,$Expected) ConvertFrom-MaesterJournalSnapshot $Json $Expected } $snapshot.Json $ExpectedBinding
+  return @{ Sha256 = $snapshot.Sha256; HasRecords = ($journal.records.Count -gt 0) }
+}
+
 function Get-MaesterGenerationPredecessor {
   param($Session)
   $snapshot = Read-MaesterInfrastructureSnapshot $Session.predecessorPath 256KB
   $receipt = ConvertFrom-MaesterInfrastructureReceipt $snapshot.Json $Session.context
-  if ($receipt.state -cne 'Created' -or $receipt.createStatus -ne 201 -or $receipt.externalSetupStarted) {
-    throw 'Only an interrupted, proven infrastructure create without external setup can switch generations.'
+  $terminalHash = $null
+  $journalPath = Get-MaesterGenerationJournalPath $Session
+  if ($receipt.state -ceq 'Ready') {
+    if (-not [IO.File]::Exists("$($Session.predecessorPath).terminal")) { throw 'The ready predecessor requires completed-down terminal evidence.' }
+    $terminal = Read-MaesterInfrastructureSnapshot "$($Session.predecessorPath).terminal" 4096
+    $proof = ConvertFrom-MaesterInfrastructureJson $terminal.Json
+    Assert-MaesterInfrastructureFields $proof @('receiptSha256','journalSha256')
+    if ($proof.receiptSha256 -cne $snapshot.Sha256) { throw 'The completed-down infrastructure receipt changed.' }
+    if ($receipt.externalSetupStarted) {
+      $journal = Read-MaesterTerminalSetupJournal $Session $receipt
+      if ($journal.HasRecords -or -not [object]::Equals($proof.journalSha256, $journal.Sha256)) { throw 'The completed-down journal evidence changed or contains external operations.' }
+    } elseif ($null -ne $proof.journalSha256 -or (Test-Path -LiteralPath $journalPath)) { throw 'Unexpected journal evidence for the infrastructure-only completed down.' }
+    $terminalHash = $terminal.Sha256
+  } elseif (Test-Path -LiteralPath $journalPath) { throw 'An external setup journal requires separate generation reconciliation.' }
+  elseif ($receipt.state -cne 'Created' -or $receipt.externalSetupStarted) {
+    throw 'An interrupted generation requires a proven infrastructure create without external setup or a verified completed-down receipt.'
   }
-  return @{ Receipt = $receipt; Sha256 = $snapshot.Sha256 }
+  if ($Session.generation -and ($receipt.ownershipId -cne [guid]::ParseExact($Session.generation.generationId, 'N').ToString() -or
+      $receipt.sourceHash -cne $Session.predecessorSourceHash)) { throw 'The predecessor identity or sources differ from the approved generation.' }
+  return @{ Receipt = $receipt; Sha256 = $snapshot.Sha256; TerminalSha256 = $terminalHash }
 }
 
 function Assert-MaesterGenerationOperator {
@@ -394,19 +478,13 @@ function Open-MaesterGenerationJournalLock {
   Assert-MaesterInfrastructurePath "$journalPath.lock"
   try { $lock = [IO.File]::Open("$journalPath.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch [IO.IOException] { throw 'Another operation holds the external setup lifecycle lock.' }
-  try {
-    if (Test-Path -LiteralPath $journalPath) { throw 'An external setup journal requires separate generation reconciliation.' }
-    return $lock
-  } catch {
-    $lock.Dispose()
-    throw
-  }
+  return $lock
 }
 
 function New-MaesterInfrastructureGenerationPlan {
   param($Context, $Predecessor, [string]$OperatorId, [string]$GenerationId, [string]$ExpiresUtc)
-  [ordered]@{
-    action = 'SwitchInterruptedInfrastructureGeneration'
+  $plan = [ordered]@{
+    action = if ($Predecessor.TerminalSha256) { 'SwitchCompletedInfrastructureGeneration' } else { 'SwitchInterruptedInfrastructureGeneration' }
     projectRoot = $Context.root
     binding = $Context.binding
     predecessorSha256 = $Predecessor.Sha256
@@ -415,6 +493,8 @@ function New-MaesterInfrastructureGenerationPlan {
     generationId = $GenerationId
     expiresUtc = $ExpiresUtc
   }
+  if ($Predecessor.TerminalSha256) { $plan.terminalSha256 = $Predecessor.TerminalSha256 }
+  return $plan
 }
 
 function Invoke-MaesterInfrastructureGenerationSwitch {
@@ -439,6 +519,13 @@ function Invoke-MaesterInfrastructureGenerationSwitch {
   try {
     $journalLock = Open-MaesterGenerationJournalLock $session
     try {
+      if ($session.generation -and $session.generation.generationId -ceq $SuccessorId.ToString('N')) {
+        if (-not $ApprovedPlanHash -or $session.lastPlanHash -cne $ApprovedPlanHash -or
+            $session.generation.operatorId -cne $OperatorId.ToString() -or
+            $session.generation.expiresUtc -cne $ExpiresAt.ToUniversalTime().ToString('o')) { throw 'The generation switch approval no longer matches the exact plan.' }
+        return [pscustomobject]@{ Status = 'AlreadySwitched'; PlanHash = $ApprovedPlanHash; GenerationId = $session.generation.generationId }
+      }
+      if ($session.generation -and -not [IO.File]::Exists($session.path)) { throw 'A different generation switch is already recorded; complete that generation first.' }
       $predecessor = Get-MaesterGenerationPredecessor $session
       $sourceHash = Get-MaesterInfrastructureSourceHash $context.root
       if ($predecessor.Receipt.sourceHash -cne $sourceHash) { throw 'Infrastructure sources differ from the generation predecessor.' }
@@ -446,10 +533,6 @@ function Invoke-MaesterInfrastructureGenerationSwitch {
       $plan = New-MaesterInfrastructureGenerationPlan $context $predecessor $OperatorId.ToString() $SuccessorId.ToString('N') $ExpiresAt.ToUniversalTime().ToString('o')
       $planHash = Get-MaesterInfrastructureHash (ConvertTo-Json -InputObject $plan -Depth 8 -Compress)
       if ($ApprovedPlanHash -and $ApprovedPlanHash -cne $planHash) { throw 'The generation switch approval no longer matches the exact plan.' }
-      if ($session.generation) {
-        if (-not $ApprovedPlanHash -or $session.generation.planHash -cne $planHash) { throw 'A different generation switch is already recorded.' }
-        return [pscustomobject]@{ Status = 'AlreadySwitched'; PlanHash = $planHash; GenerationId = $plan.generationId }
-      }
       $now = [datetimeoffset]::UtcNow
       if ($ExpiresAt -le $now -or $ExpiresAt -gt $now.AddMinutes(15)) { throw 'Generation approval must expire within the next fifteen minutes.' }
       Get-AzCliSubscriptionContext -SubscriptionId $context.binding.subscriptionId -TenantId $context.binding.tenantId | Out-Null
@@ -458,13 +541,19 @@ function Invoke-MaesterInfrastructureGenerationSwitch {
       if (-not $ApprovedPlanHash) { return [pscustomobject]@{ Status = 'ApprovalRequired'; PlanHash = $planHash; GenerationId = $plan.generationId } }
       Assert-MaesterGenerationOperator $context $OperatorId
       if ($ExpiresAt -le [datetimeoffset]::UtcNow) { throw 'Generation approval expired during verification.' }
-      $successorPath = "$($session.predecessorPath).$($plan.generationId)"
+      $legacyPath = Join-Path ([IO.Path]::GetDirectoryName($session.path)) $script:InfrastructureReceiptName
+      $successorPath = "$legacyPath.$($plan.generationId)"
       Assert-MaesterInfrastructurePath $successorPath
       if (Test-Path -LiteralPath $successorPath) { throw 'Unexpected successor evidence already exists.' }
-      Write-MaesterInfrastructureJson $session.generationPath ([ordered]@{
+      $checkpoint = [ordered]@{
         schemaVersion = 1; generationId = $plan.generationId; predecessorSha256 = $predecessor.Sha256; planHash = $planHash
         operatorId = $plan.operatorId; expiresUtc = $plan.expiresUtc
-      })
+      }
+      if ($predecessor.TerminalSha256) {
+        $checkpoint.schemaVersion = 2
+        $checkpoint.terminalSha256 = $predecessor.TerminalSha256
+      }
+      Write-MaesterInfrastructureJson $session.generationPath $checkpoint
       return [pscustomobject]@{ Status = 'Switched'; PlanHash = $planHash; GenerationId = $plan.generationId }
     } finally { $journalLock.Dispose() }
   } finally { $session.lock.Dispose() }
@@ -526,7 +615,9 @@ function Initialize-MaesterInfrastructureOwnership {
   $journalLock = $null
   try {
     if ($session.generation) { $journalLock = Open-MaesterGenerationJournalLock $session }
+    if (Test-Path -LiteralPath "$($session.path).terminal") { throw 'The completed-down generation must be switched before initialization.' }
     $receipt = Read-MaesterInfrastructureReceipt $session
+    if ($session.generation -and -not $receipt -and (Test-Path -LiteralPath (Get-MaesterGenerationJournalPath $session))) { throw 'An external setup journal requires separate generation reconciliation.' }
     if ($receipt) {
       if ($receipt.state -eq 'Pending') { throw 'Resource-group creation has an unresolved pending receipt. A query cannot promote it to owned; reconcile it manually.' }
       if ($receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Infrastructure sources differ from the ownership receipt. Review the changed deployment before proceeding.' }
@@ -711,11 +802,15 @@ function Unlock-MaesterInfrastructureLocks {
 function Register-MaesterExternalSetupStarted {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
-    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName)
-  $context = Resolve-MaesterInfrastructureContext @PSBoundParameters
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [guid]$ExpectedInfrastructureOwnershipId = [guid]::Empty)
+  $target = @{} + $PSBoundParameters
+  $target.Remove('ExpectedInfrastructureOwnershipId')
+  $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
-    if ($session.generation) { throw 'External setup requires generation-aware setup journal binding.' }
+    if (Test-Path -LiteralPath "$($session.path).terminal") { throw 'The generation is already completed down.' }
+    if ($session.generation -and $ExpectedInfrastructureOwnershipId -eq [guid]::Empty) { throw 'External setup requires generation-aware setup journal binding.' }
+    if (-not $session.generation -and $ExpectedInfrastructureOwnershipId -ne [guid]::Empty) { throw 'The approved setup generation is no longer selected.' }
     $receipt = Read-MaesterInfrastructureReceipt $session
     if (-not $receipt) {
       Write-Warning 'External setup is untracked by an infrastructure receipt. Automatic down remains blocked.'
@@ -723,11 +818,65 @@ function Register-MaesterExternalSetupStarted {
     }
     if ($receipt.state -ne 'Ready') { throw 'Complete infrastructure ownership before starting external setup.' }
     if ($receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Infrastructure sources differ from the recorded deployment.' }
+    if ($session.generation) {
+      if ($receipt.ownershipId -cne $ExpectedInfrastructureOwnershipId.ToString()) { throw 'The approved setup generation is no longer selected.' }
+      $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
+      Assert-MaesterInfrastructureGroup $group $receipt $context
+    }
     if (-not $receipt.externalSetupStarted) {
       $receipt.externalSetupStarted = $true
       Write-MaesterInfrastructureReceipt $session $receipt
     }
-    return [pscustomobject]@{ Tracked = $true; ExternalSetupStarted = $true }
+    return [pscustomobject]@{ Tracked = $true; ExternalSetupStarted = $true; InfrastructureOwnershipId = if ($session.generation) { $receipt.ownershipId } }
+  } finally { $session.lock.Dispose() }
+}
+
+function Complete-MaesterInfrastructureDown {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
+    [Collections.IDictionary]$JournalBinding, [guid]$ExpectedOwnershipId = [guid]::Empty, [switch]$VerifyOnly
+  )
+  $target = @{} + $PSBoundParameters
+  $target.Remove('JournalBinding')
+  $target.Remove('ExpectedOwnershipId')
+  $target.Remove('VerifyOnly')
+  $context = Resolve-MaesterInfrastructureContext @target
+  $session = Open-MaesterInfrastructureReceipt $context
+  try {
+    $journalLock = Open-MaesterGenerationJournalLock $session
+    try {
+      $snapshot = Read-MaesterInfrastructureReceipt $session -IncludeSnapshot
+      if (-not $snapshot) { throw 'Completed-down evidence requires the original infrastructure receipt.' }
+      $receipt = $snapshot.Receipt
+      if ($ExpectedOwnershipId -ne [guid]::Empty -and $receipt.ownershipId -cne $ExpectedOwnershipId.ToString()) {
+        throw 'The infrastructure generation changed before postdown completion.'
+      }
+      if (-not $receipt -or $receipt.state -cne 'Ready' -or $receipt.lockStates.Values -ccontains 'PendingRemoval' -or
+          $receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Completed-down evidence requires a ready, unchanged and reconciled infrastructure receipt.' }
+      Get-AzCliSubscriptionContext -SubscriptionId $context.binding.subscriptionId -TenantId $context.binding.tenantId | Out-Null
+      $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
+      if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'The completed-down resource group must be authoritatively absent.' }
+      $path = "$($session.path).terminal"
+      if (Test-Path -LiteralPath $path) {
+        $null = Get-MaesterGenerationPredecessor $session
+        return [pscustomobject]@{ Status = 'AlreadyCompleted' }
+      }
+      if ($VerifyOnly) { throw 'The verified terminal checkpoint is missing.' }
+      $journalPath = Get-MaesterGenerationJournalPath $session
+      $journalHash = $null
+      if ($receipt.externalSetupStarted) {
+        if (-not $session.generation -or -not $JournalBinding -or $JournalBinding['infrastructureOwnershipId'] -cne $receipt.ownershipId) {
+          return [pscustomobject]@{ Status = 'ExternalEvidenceRequired' }
+        }
+        $journal = Read-MaesterTerminalSetupJournal $session $receipt $JournalBinding
+        if ($journal.HasRecords) { return [pscustomobject]@{ Status = 'ExternalEvidenceRequired' } }
+        $journalHash = $journal.Sha256
+      } elseif (Test-Path -LiteralPath $journalPath) { throw 'An unexpected setup journal prevents terminal infrastructure evidence.' }
+      Write-MaesterInfrastructureJson $path ([ordered]@{ receiptSha256 = $snapshot.Sha256; journalSha256 = $journalHash })
+      return [pscustomobject]@{ Status = 'Completed' }
+    } finally { $journalLock.Dispose() }
   } finally { $session.lock.Dispose() }
 }
 
@@ -740,13 +889,18 @@ function Resolve-MaesterInfrastructureBinding {
   try {
     $receipt = Read-MaesterInfrastructureReceipt $session
     if (-not $receipt -or $receipt.state -ne 'Ready') { throw 'A complete infrastructure ownership receipt is required.' }
+    $terminalDown = Test-Path -LiteralPath "$($session.path).terminal"
+    if ($terminalDown) {
+      $journalLock = Open-MaesterGenerationJournalLock $session
+      try { $null = Get-MaesterGenerationPredecessor $session } finally { $journalLock.Dispose() }
+    }
     return [pscustomobject]@{
       EnvironmentName = $receipt.binding.environmentName; SolutionName = $receipt.binding.solutionName;
       TenantId = $receipt.binding.tenantId; SubscriptionId = $receipt.binding.subscriptionId;
-      ResourceGroupId = $receipt.binding.resourceGroupId; ResourceGroupName = $context.resourceGroupName;
-      OwnedResourceIds = @($receipt.resourceIds); OwnedLockIds = @($receipt.lockIds); State = $receipt.state; ExternalSetupStarted = $receipt.externalSetupStarted
+      ResourceGroupId = $receipt.binding.resourceGroupId; ResourceGroupName = $context.resourceGroupName; TerminalDown = $terminalDown; OwnershipId = $receipt.ownershipId;
+      InfrastructureOwnershipId = if ($session.generation) { $receipt.ownershipId }; OwnedResourceIds = @($receipt.resourceIds); OwnedLockIds = @($receipt.lockIds); State = $receipt.state; ExternalSetupStarted = $receipt.externalSetupStarted
     }
   } finally { $session.lock.Dispose() }
 }
 
-Export-ModuleMember -Function Invoke-MaesterInfrastructureGenerationSwitch, Get-MaesterRecoveryReview, Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks
+Export-ModuleMember -Function Complete-MaesterInfrastructureDown, Invoke-MaesterInfrastructureGenerationSwitch, Get-MaesterRecoveryReview, Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks
