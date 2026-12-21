@@ -99,7 +99,7 @@ Describe 'Stateless Foundry boundaries' {
         $script:receipt.status = 'Verified'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         $script:receipt.status = 'verified'
-        $script:receipt.componentVersion = '0.1.2'
+        $script:receipt.componentVersion = '0.1.4'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
     }
@@ -362,6 +362,75 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $script:fixtureHandler.Calls | Should -Be 1
     }
 
+    It 'retains only the allowlisted incomplete detail for <Case>' -ForEach @(
+        @{ Case = 'empty output'; ExpectedDetail = 'max_output_tokens' }
+        @{ Case = 'partial assistant output'; ExpectedDetail = 'max_output_tokens'; Envelope = @{
+            output = @(@{ type = 'message'; role = 'assistant'; status = 'incomplete'; content = @(@{ type = 'output_text'; text = 'private-fixture-marker' }) })
+            tools = @(); agent_reference = @{ type = 'agent_reference'; name = 'fixture-agent'; version = '1' }
+        } }
+        @{ Case = 'other reason'; Reason = 'private-fixture-marker' }
+        @{ Case = 'case variant'; Reason = 'MAX_OUTPUT_TOKENS' }
+        @{ Case = 'non-ordinal variant'; Reason = "max_output_tokens`u{00AD}" }
+        @{ Case = 'reason array'; Reason = @('max_output_tokens') }
+        @{ Case = 'reason object'; Reason = @{ value = 'max_output_tokens' } }
+        @{ Case = 'status array'; Envelope = @{ status = @('incomplete') } }
+        @{ Case = 'case-variant status'; Envelope = @{ status = 'INCOMPLETE' } }
+        @{ Case = 'completed status'; Envelope = @{ status = 'completed' } }
+        @{ Case = 'details array'; Envelope = @{ incomplete_details = @(@{ reason = 'max_output_tokens' }) } }
+        @{ Case = 'missing details'; Envelope = @{ incomplete_details = $null } }
+        @{ Case = 'stored'; Envelope = @{ store = $true } }
+        @{ Case = 'background'; Envelope = @{ background = $true } }
+        @{ Case = 'conversation'; Envelope = @{ conversation = 'private-fixture-marker' } }
+        @{ Case = 'service error'; Envelope = @{ error = 'private-fixture-marker' } }
+        @{ Case = 'tool output'; Envelope = @{ output = @(@{ type = 'function_call' }) } }
+        @{ Case = 'configured tool'; Envelope = @{ tools = @(@{ type = 'function' }) } }
+        @{ Case = 'refusal output'; Envelope = @{
+            output = @(@{ type = 'message'; role = 'assistant'; content = @(@{ type = 'refusal'; refusal = 'private-fixture-marker' }) })
+        } }
+        @{ Case = 'another version'; Envelope = @{ agent_reference = @{ name = 'fixture-agent'; version = '2' } } }
+        @{ Case = 'malformed echo'; Envelope = @{ agent_reference = @{ name = 'fixture-agent'; version = @('1') } } }
+        @{ Case = 'case-variant reason key'; RawDetails = '{"Reason":"max_output_tokens"}' }
+        @{ Case = 'duplicate reason'; RawDetails = '{"reason":"max_output_tokens","reason":"private-fixture-marker"}'; Stage = 'response-decoding' }
+        @{ Case = 'escaped duplicate reason'; RawDetails = '{"reason":"max_output_tokens","reas\u006fn":"private-fixture-marker"}'; Stage = 'response-decoding' }
+        @{ Case = 'HTTP denial takes precedence'; HttpStatus = 403; Stage = 'http-response' }
+    ) {
+        $reasonValue = if ($null -ne $Reason) { ,$Reason } else { 'max_output_tokens' }
+        $incomplete = @{
+            status = 'incomplete'; store = $false; output = @()
+            incomplete_details = @{ reason = $reasonValue; message = 'private-fixture-marker' }
+            usage = @{ output_tokens = 256 }
+        }
+        if ($Envelope) {
+            foreach ($key in $Envelope.Keys) { $incomplete[$key] = $Envelope[$key] }
+        }
+        $body = $incomplete | ConvertTo-Json -Depth 15 -Compress
+        if ($RawDetails) {
+            $incomplete.Remove('incomplete_details')
+            $body = (($incomplete | ConvertTo-Json -Depth 15 -Compress) -replace '}$', '') + ',"incomplete_details":' + $RawDetails + '}'
+        }
+        $expectedStatus = $HttpStatus ?? 200
+        $script:fixtureHandler = [FoundryTestHandler]::new($expectedStatus, $body, $null)
+        $failure = $null
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint
+        }
+        catch { $failure = $_.Exception }
+        $failure | Should -Not -BeNullOrEmpty
+        $failure.GetType().Name | Should -BeExactly 'AzdFoundryFailureException'
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly ($Stage ?? 'response-validation')
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be $expectedStatus
+        if ($ExpectedDetail) {
+            $failure.Data['AzdFoundryFailureDetail'] | Should -BeExactly $ExpectedDetail
+            $failure.Data.Count | Should -Be 3
+        }
+        else {
+            $failure.Data.Contains('AzdFoundryFailureDetail') | Should -BeFalse
+            $failure.Data.Count | Should -Be 2
+        }
+        ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token|output_tokens\W*256'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
     It 'rejects <Name> at <Stage> after one HTTP response' -ForEach @(
         @{ Name = 'singleton root array'; Stage = 'response-validation'; Change = { param($wire) "[$wire]" } }
         @{ Name = 'duplicate store keys'; Stage = 'response-decoding'; Change = { param($wire) $wire.Insert(1, '"store":true,') } }
@@ -395,6 +464,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $script:foreign = [InvalidOperationException]::new('private-fixture-marker')
         $script:foreign.Data['AzdFoundryFailureStage'] = 'foreign-marker'
         $script:foreign.Data['AzdFoundryHttpStatus'] = 418
+        $script:foreign.Data['AzdFoundryFailureDetail'] = 'max_output_tokens'
         $script:fixtureHandler = [FoundryTestHandler]::new(200, ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress), $null)
         if ($Origin -eq 'client creation') {
             Mock -ModuleName Azd.FoundryStateless New-AzdFoundryHttpClient { throw $script:foreign }
@@ -413,6 +483,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $failure | Should -Not -BeNullOrEmpty
         $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly 'runtime-exception'
         $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
+        $failure.Data.Contains('AzdFoundryFailureDetail') | Should -BeFalse
         ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|foreign-marker'
     }
 

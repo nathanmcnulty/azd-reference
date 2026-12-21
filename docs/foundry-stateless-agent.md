@@ -1,6 +1,6 @@
 # Optional stateless Foundry prompt agent
 
-`foundry-stateless-agent@0.1.4` is a source-only pilot. It uses the existing
+`foundry-stateless-agent@0.1.5` is a source-only pilot. It uses the existing
 component manifest, immutable source revision, SHA-256 lock, synchronization and
 drift checks. It is not a new deployment framework or a signed component release.
 Exchange is the first planned consumer; a generic report-advisory consumer is the
@@ -98,7 +98,12 @@ The stage distinguishes an unsuccessful HTTP response, transport failure,
 cancellation, timeout, response decoding, version mismatch, response
 validation, and an unexpected runtime exception. The status is present only
 after HTTP headers were received. A 2xx status shows the HTTP exchange succeeded.
-The structured result still must pass validation.
+The structured result still must pass validation. A rejected incomplete response
+can also carry `AzdFoundryFailureDetail` with the fixed value
+`max_output_tokens` when the service reports that exact reason in an otherwise
+consistent stateless response. The failure keeps its `response-validation`
+stage and observed HTTP status. Raw reasons, usage and output are not included
+in the diagnostic.
 
 ## Authority and qualification
 

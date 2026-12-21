@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- Add a sanitized token-limit detail to a rejected incomplete response when the service reports the exact documented reason.
+- Refresh the setup receipt through exact-version readback after synchronizing the new immutable revision.
+
 ## 0.1.4
 
 - Add an explicit agent-scoped Responses option that sends the verified agent version in the Azure version override header.
