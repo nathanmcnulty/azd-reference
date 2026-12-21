@@ -80,6 +80,32 @@ not prove that a later mutation enforces it.
 [Graph application update][graph-app] · [Graph grant update][graph-grant] ·
 [App Service 2023-12-01 API specification][app-service-api]
 
+On 2026-12-21, a disposable Linux Free App Service app in West US 3
+exercised the App Service `2025-05-01` route with public access, the EasyAuth
+platform, and its identity providers disabled. The unconditional controls
+returned HTTP 200 and read back the synthetic changes. The exact
+`GET /config/authsettingsV2/list` response supplied no ETag. A
+`PUT /config/authsettingsV2` carrying a deliberately nonmatching
+`If-Match` returned HTTP 200 and the next read showed the submitted
+change. This route and shape remain unqualified for automatic restoration.
+The failed precondition experiment was not replayed. It did not exercise
+the slot route or any Graph write.
+[App Service 2025-05-01 auth settings update][app-service-update]
+
+The documented [web configuration PATCH][app-service-config-patch] updates
+the separate `/config/web` resource. The
+[Auth V2 read without secrets][app-service-read-safe] is suitable for
+conflict observations, but it is a read and cannot establish the complete
+write boundary. The newer [site update][app-service-new-update] and
+[slot update][app-service-slot-update] still document a PUT over their own
+auth settings resource without a documented conditional-write contract.
+Changing API versions or targeting a different slot does not extend this
+qualification. Graph's delegated grant PATCH replaces the complete scope
+string and has no documented compare-and-swap protection for that field.
+Conflict handling therefore preserves the target and the original receipts.
+A reread may record observed beforestate, afterstate, or drift, but cannot
+approve a subsequent overwrite.
+
 Limit an approved future update to reversing the recorded mutation. A grant
 that would require deletion, recreation, or an empty-scope update with
 unproven semantics needs a separate design. Never delete an adopted parent,
@@ -152,3 +178,8 @@ Keep #136 open and keep shared restoration blocked until those gates pass.
 [graph-grant]: https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-update?view=graph-rest-1.0
 [graph-grant-list]: https://learn.microsoft.com/en-us/graph/api/oauth2permissiongrant-list?view=graph-rest-1.0
 [app-service-api]: https://github.com/Azure/azure-rest-api-specs/blob/2caaf9e30d35dabfd6f24016b6ebe604f703287c/specification/web/resource-manager/Microsoft.Web/AppService/stable/2023-12-01/WebApps.json
+[app-service-update]: https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/update-auth-settings-v-2?view=rest-appservice-2025-05-01
+[app-service-config-patch]: https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/update-configuration?view=rest-appservice-2025-05-01
+[app-service-read-safe]: https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/get-auth-settings-v-2-without-secrets?view=rest-appservice-2026-07-15
+[app-service-new-update]: https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/update-auth-settings-v-2?view=rest-appservice-2026-08-01
+[app-service-slot-update]: https://learn.microsoft.com/en-us/rest/api/appservice/web-apps/update-auth-settings-v-2-slot?view=rest-appservice-2026-03-15
