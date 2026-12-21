@@ -3,8 +3,9 @@ BeforeAll {
   Import-Module (Join-Path $script:hookRoot 'Maester-OwnershipJournal.psm1')
   Import-Module (Join-Path $script:hookRoot 'Maester-PreDownCleanup.psm1') -Force
   function New-CleanupFixture {
-    param([string]$Root, [switch]$Pending)
+    param([string]$Root, [switch]$Pending, [switch]$Ado)
     $binding=@{environmentName='cleanup-test';solutionName='function-app';tenantId='11111111-1111-4111-8111-111111111111';subscriptionId='22222222-2222-4222-8222-222222222222';setupClientId='33333333-3333-4333-8333-333333333333';resourceGroupId='/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/cleanup-test'}
+    if ($Ado) { $binding.adoOrganizationUrl = 'https://dev.azure.com/fixture' }
     [IO.Directory]::CreateDirectory($Root)|Out-Null
     $session=Open-MaesterOwnershipJournal -ProjectRoot $Root -Binding $binding
     try {
@@ -842,6 +843,9 @@ Describe 'External ownership recovery observations' {
     $result.Observations[0].RecordSha256 | Should -Match '^[0-9a-f]{64}$'
     $result.Observations[0].Observation | Should -BeExactly 'RecordedTupleMatches'
     (Get-FileHash -LiteralPath $journalPath).Hash | Should -BeExactly $before
+    Should -Invoke Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $SubscriptionId -ceq '22222222-2222-4222-8222-222222222222' -and $TenantId -ceq '11111111-1111-4111-8111-111111111111'
+    }
     Should -Invoke Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
       $RecoveryReadOnly -and -not $AllowInteractiveGraphLogin -and -not $AllowGraphContextReplacement
     }
@@ -849,6 +853,72 @@ Describe 'External ownership recovery observations' {
       $Method -ceq 'GET' -and $Path.StartsWith('/v1.0/applications/66666666-6666-4666-8666-666666666666?$select=', [StringComparison]::Ordinal)
     }
     Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -cne 'GET' }
+  }
+
+  It 'stops provider review when the bound ARM subscription is rejected' {
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { throw "Subscription $SubscriptionId tenant mismatch" }
+    Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup { throw 'Unexpected Azure DevOps request' }
+    $result = Get-MaesterExternalRecoveryReview -ProjectRoot $fixture.Root -Binding $fixture.Binding
+    $result.Status | Should -BeExactly 'Blocked'
+    $result.Reason | Should -BeExactly 'SubscriptionVerificationFailed'
+    $result.Observations.Count | Should -Be 0
+    ($result | ConvertTo-Json -Depth 4) | Should -Not -Match 'tenant mismatch|22222222'
+    Should -Invoke Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+    Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+  }
+
+
+  It 'leaves the repository unresolved when <reason> even after exact organization and project reads' -ForEach @(
+    @{ reason = 'repository visibility is ambiguous'; repositoryStatus = 404; refsStatus = 200 }
+    @{ reason = 'the ref inventory is partial'; repositoryStatus = 200; refsStatus = 206 }
+  ) {
+    $ado = New-CleanupFixture -Root (Join-Path $TestDrive ([guid]::NewGuid().ToString())) -Pending -Ado
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $ado.Root -Binding $ado.Binding -RequireExisting
+    try {
+      $record = Start-MaesterOwnedOperation -Session $session -Key 'repo/create' -Kind AdoRepository -PlanHash ('a'*64) -Ownership Created -Expected @{
+        organizationId='88888888-8888-4888-8888-888888888888'; projectId='99999999-9999-4999-8999-999999999999'
+      }
+      $null = Complete-MaesterOwnedOperation -Session $session -OperationId $record.operationId -ExactIds @{
+        repositoryId='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      }
+    } finally { $session.Dispose() }
+
+    Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup {
+      switch -Wildcard ($Path) {
+        '/_apis/connectionData?*' { return @{StatusCode=200; Value=@{instanceId='88888888-8888-4888-8888-888888888888'}} }
+        '/_apis/projects/99999999-9999-4999-8999-999999999999?*' { return @{StatusCode=200; Value=@{id='99999999-9999-4999-8999-999999999999'}} }
+        '*/git/repositories/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/refs?*' { return @{StatusCode=$refsStatus; Value=@{value=@()}} }
+        '*/git/repositories/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa?*' {
+          return @{StatusCode=$repositoryStatus; Value=@{id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';project=@{id='99999999-9999-4999-8999-999999999999'}}}
+        }
+        default { throw 'Unexpected provider route' }
+      }
+    }
+
+    $result = Get-MaesterExternalRecoveryReview -ProjectRoot $ado.Root -Binding $ado.Binding
+    $result.Observations.Count | Should -Be 1
+    $result.Observations[0].Observation | Should -BeExactly 'Unresolved'
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $Path.EndsWith('/git/repositories/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa?api-version=7.1', [StringComparison]::Ordinal)
+    }
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Path -like '*pipelinepermissions*' }
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -cne 'GET' }
+  }
+
+  It 'does not follow HTTP redirects for ARM or Azure DevOps reads' {
+    Mock Get-AzCliAccessToken -ModuleName Maester-PreDownCleanup { 'test-token' }
+    Mock Invoke-RestMethod -ModuleName Maester-PreDownCleanup { throw 'HTTP redirect stopped' } -ParameterFilter { $MaximumRedirection -eq 0 }
+    Mock Invoke-RestMethod -ModuleName Maester-PreDownCleanup { throw 'Redirect was allowed' } -ParameterFilter { $MaximumRedirection -ne 0 }
+    InModuleScope Maester-PreDownCleanup {
+      $binding = @{
+        tenantId='11111111-1111-4111-8111-111111111111'
+        subscriptionId='22222222-2222-4222-8222-222222222222'
+        adoOrganizationUrl='https://dev.azure.com/fixture'
+      }
+      { Invoke-MaesterCleanupArmRequest $binding GET '/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/fixture' '2021-04-01' } | Should -Throw '*redirect stopped*'
+      { Invoke-MaesterCleanupAdoRequest $binding GET '/_apis/projects/99999999-9999-4999-8999-999999999999?api-version=7.1' } | Should -Throw '*redirect stopped*'
+    }
   }
 
   It 'preserves a protected setup identity without requesting its mutation tuple' {

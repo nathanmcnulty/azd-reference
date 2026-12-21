@@ -149,7 +149,9 @@ their dependencies using the existing exact-target checks. It uses the
 current authorized session, with interactive login and session replacement
 disabled. Pending and conflicting operations remain in the original journal.
 The report binds the journal bytes by SHA-256 and reports the digest, kind, journal state, and observation of each reviewed
-record, with a count of unreviewed records. A provider not-found observation and a
+record, with a count of unreviewed records. An Azure DevOps repository HTTP 404 can
+reflect missing repository access, so it remains unresolved. A provider
+not-found observation and a
 matching recorded tuple both leave the plan blocked. Shared mutations,
 additional provider kinds, and generation switching require separate
 verification and implementation.

@@ -75,7 +75,7 @@ function Invoke-MaesterCleanupArmRequest {
   $token = Get-AzCliAccessToken -Resource 'https://management.azure.com/' -SubscriptionId $targetSubscription -TenantId $Binding.tenantId
   if (-not $token) { throw 'Current tenant-bound ARM authentication is required for cleanup.' }
   $status = 0
-  $value = Invoke-RestMethod -Method $Method -Uri "https://management.azure.com${ResourceId}?api-version=$ApiVersion$Query" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -ErrorAction Stop
+  $value = Invoke-RestMethod -Method $Method -Uri "https://management.azure.com${ResourceId}?api-version=$ApiVersion$Query" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -MaximumRedirection 0 -ErrorAction Stop
   if ($status -eq 404) { return @{StatusCode=404; Value=$null} }
   if ($null -ne $responseHeaders -and $responseHeaders.ContainsKey('x-ms-continuationtoken') -and @($responseHeaders['x-ms-continuationtoken']).Count -gt 0) { throw 'Cleanup inventory has an unhandled continuation token; refusing incomplete verification.' }
   if ($status -lt 200 -or $status -ge 300) { throw "ARM cleanup request failed with HTTP $status; absence was not established." }
@@ -99,7 +99,7 @@ function Invoke-MaesterCleanupAdoRequest {
   $token = Get-AzCliAccessToken -Resource '499b84ac-1321-427f-aa17-267ca6975798' -SubscriptionId $Binding.subscriptionId -TenantId $Binding.tenantId
   if (-not $token) { throw 'Current tenant-bound Azure DevOps authentication is required.' }
   $status = 0
-  $value = Invoke-RestMethod -Method $Method -Uri "$($organizationUrl.TrimEnd('/'))$Path" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -ErrorAction Stop
+  $value = Invoke-RestMethod -Method $Method -Uri "$($organizationUrl.TrimEnd('/'))$Path" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -MaximumRedirection 0 -ErrorAction Stop
   if ($status -eq 404) { return @{StatusCode=404; Value=$null} }
   if ($null -ne $responseHeaders -and $responseHeaders.ContainsKey('x-ms-continuationtoken') -and @($responseHeaders['x-ms-continuationtoken']).Count -gt 0) { throw 'Cleanup inventory has an unhandled continuation token; refusing incomplete verification.' }
   if ($status -lt 200 -or $status -ge 300) { throw "Azure DevOps cleanup request failed with HTTP $status; absence was not established." }
@@ -108,7 +108,7 @@ function Invoke-MaesterCleanupAdoRequest {
 
 function Assert-MaesterCleanupCollection {
   param($Response, [string]$Label)
-  if ($Response.StatusCode -eq 404) { throw "$Label collection was not found; dependent ownership cannot be established." }
+  if ($Response.StatusCode -ne 200) { throw "$Label collection did not return HTTP 200; dependent ownership cannot be established." }
   if ($null -ne (Get-MaesterCleanupField $Response.Value '@odata.nextLink') -or $null -ne (Get-MaesterCleanupField $Response.Value 'nextLink') -or $null -ne (Get-MaesterCleanupField $Response.Value 'continuationToken')) { throw "$Label inventory is paginated; refusing an incomplete dependency inventory." }
   $value = Get-MaesterCleanupField $Response.Value 'value'
   if ($value -isnot [Collections.IList]) { throw "$Label response does not contain an exact array value inventory." }
@@ -393,10 +393,10 @@ function Assert-MaesterCleanupGraphParent {
 function Assert-MaesterCleanupAdoAuthority {
   param($Record, $Binding)
   $connection = Invoke-MaesterCleanupAdoRequest $Binding GET '/_apis/connectionData?connectOptions=1&lastChangeId=-1&lastChangeId64=-1'
-  if ($connection.StatusCode -eq 404) { throw 'The exact Azure DevOps organization could not be verified.' }
+  if ($connection.StatusCode -ne 200) { throw 'The exact Azure DevOps organization could not be verified.' }
   Assert-MaesterCleanupEqual (Get-MaesterCleanupField $connection.Value 'instanceId') $Record.expected.organizationId 'Azure DevOps organization ID'
   $project = Invoke-MaesterCleanupAdoRequest $Binding GET "/_apis/projects/$($Record.expected.projectId)?api-version=7.1"
-  if ($project.StatusCode -eq 404) { throw 'The exact Azure DevOps project could not be verified.' }
+  if ($project.StatusCode -ne 200) { throw 'The exact Azure DevOps project could not be verified.' }
   Assert-MaesterCleanupEqual (Get-MaesterCleanupField $project.Value 'id') $Record.expected.projectId 'Azure DevOps project ID'
 }
 
@@ -480,6 +480,7 @@ function Get-MaesterCleanupTarget {
   elseif ($provider -eq 'Arm') { $api=if ($kind -eq 'ResourceLock') {'2016-09-01'} else {'2022-04-01'}; $response=Invoke-MaesterCleanupArmRequest $binding GET $path $api }
   elseif ($provider -eq 'Ado') { $response=Invoke-MaesterCleanupAdoRequest $binding GET $path }
   if ($response.StatusCode -eq 404) { return @{operationId=$Record.operationId;kind=$kind;action='AlreadyAbsent';provider=$provider;target=$path;snapshot=@{absent=$true}} }
+  if ($response.StatusCode -ne 200) { throw 'Exact provider target did not return HTTP 200.' }
   $value=$response.Value
   switch ($kind) {
     GraphAppRoleAssignment {
@@ -811,11 +812,12 @@ function Get-MaesterExternalRecoveryReview {
 
   $session = Open-MaesterOwnershipJournal -ProjectRoot $ProjectRoot -Binding $Binding -RequireExisting
   try {
-    $journal = Get-MaesterOwnershipJournal -Session $session
-    $snapshotHash = (Get-FileHash -LiteralPath $session.JournalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $snapshot = Get-MaesterOwnershipJournal -Session $session -IncludeSnapshotDigest
+    $journal = $snapshot.Journal
     $result = [ordered]@{
       Status = 'Blocked'
-      JournalSnapshotSha256 = $snapshotHash
+      JournalSnapshotSha256 = $snapshot.SnapshotSha256
+      Reason = 'ReadOnlyReview'
       UnreviewedRecordCount = 0
       Observations = @()
     }
@@ -827,7 +829,13 @@ function Get-MaesterExternalRecoveryReview {
     $result.UnreviewedRecordCount = $journal.records.Count - $reviewable.Count
     if (-not $reviewable.Count) { return [pscustomobject]$result }
 
-    Get-AzCliSubscriptionContext -SubscriptionId $journal.binding.subscriptionId -TenantId $journal.binding.tenantId | Out-Null
+    try {
+      Get-AzCliSubscriptionContext -SubscriptionId $journal.binding.subscriptionId -TenantId $journal.binding.tenantId | Out-Null
+    } catch {
+      $result.Reason = 'SubscriptionVerificationFailed'
+      $result.UnreviewedRecordCount = $journal.records.Count
+      return [pscustomobject]$result
+    }
     $graphProtection = $null
     if (@($reviewable | Where-Object { $_.kind -cin $graphKinds }).Count) {
       try { $graphProtection = Initialize-MaesterCleanupGraph $journal -RecoveryReadOnly }
@@ -840,7 +848,7 @@ function Get-MaesterExternalRecoveryReview {
         try {
           $target = Get-MaesterCleanupTarget $record $journal $protection
           $observation = switch -CaseSensitive ($target.action) {
-            AlreadyAbsent { 'NotFound' }
+            AlreadyAbsent { if ($record.kind -ceq 'AdoRepository') { 'Unresolved' } else { 'NotFound' } }
             Delete { if ($record.state -ceq 'deleted') { 'PreviouslyDeletedTargetPresent' } else { 'RecordedTupleMatches' } }
             default { 'Unresolved' }
           }
