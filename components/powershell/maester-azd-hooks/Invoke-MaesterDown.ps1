@@ -32,8 +32,7 @@ if ($ResourceGroupName) { $infraArgs.ResourceGroupName=$ResourceGroupName }
 $infra = Resolve-MaesterInfrastructureBinding @infraArgs
 if ($infra.TerminalDown) {
   if ($Phase -ne 'PostDown') { throw 'The generation is already completed down.' }
-  if ($PlanOnly) { return @{Completed=$true;TerminalDown=$true} }
-  $null = Complete-MaesterInfrastructureDown @infraArgs
+  $null = Complete-MaesterInfrastructureDown @infraArgs -ExpectedOwnershipId $infra.OwnershipId -VerifyOnly
   return @{Completed=$true;TerminalDown=$true}
 }
 $journalPath = Join-Path ([IO.Path]::GetFullPath($ProjectRoot)) ".azure/$EnvironmentName/maester-setup-ownership.json"
@@ -89,7 +88,10 @@ if ($Phase -eq 'PreDown') {
 # A direct postdown invocation is not authority: prove exact Azure absence first.
 $null = Test-MaesterCleanupAzureAbsent -Binding $binding
 if (-not $hasJournal) {
-  if (-not $PlanOnly) { $null = Complete-MaesterInfrastructureDown @infraArgs }
+  if (-not $PlanOnly) {
+    $terminal = Complete-MaesterInfrastructureDown @infraArgs -ExpectedOwnershipId $infra.OwnershipId
+    if ($terminal.Status -ceq 'ExternalEvidenceRequired') { throw 'External setup was recorded during postdown. Preserve the journal and rerun cleanup against the exact generation.' }
+  }
   Write-Host 'The exact owned Azure resource group is absent; no external setup was started. Infrastructure receipt retained.'
   return @{Completed=$true;ExternalSetupStarted=$false;ResourceGroupId=$binding.resourceGroupId}
 }
@@ -110,6 +112,7 @@ $cleanup = @{ProjectRoot=$ProjectRoot;Binding=$binding;AllowInteractiveGraphLogi
 if ($PlanOnly) { return Get-MaesterOwnedCleanupPlan @cleanup }
 $result = Invoke-MaesterOwnedCleanupPostDown @cleanup -ApprovedPlanHash $ApprovedPlanHash -InteractiveConsent:$InteractiveConsent
 if ($result.Completed -and $infra.InfrastructureOwnershipId) {
-  $null = Complete-MaesterInfrastructureDown @infraArgs -JournalBinding $binding
+  $terminal = Complete-MaesterInfrastructureDown @infraArgs -ExpectedOwnershipId $infra.OwnershipId -JournalBinding $binding
+  $result.GenerationResetStatus = $terminal.Status
 }
 return $result

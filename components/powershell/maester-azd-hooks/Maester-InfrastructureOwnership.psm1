@@ -418,6 +418,24 @@ function Get-MaesterGenerationJournalPath {
   return $path
 }
 
+function Read-MaesterTerminalSetupJournal {
+  param($Session, $Receipt, $ExpectedBinding)
+  if (-not $Session.generation) { throw 'A terminal setup journal requires an explicit infrastructure generation.' }
+  $path = Get-MaesterGenerationJournalPath $Session
+  $snapshot = Read-MaesterInfrastructureSnapshot $path 2MB
+  $untrusted = ConvertFrom-MaesterInfrastructureJson $snapshot.Json
+  $binding = $untrusted['binding']
+  if ($binding -isnot [Collections.IDictionary] -or
+      -not [object]::Equals($binding['infrastructureOwnershipId'], $Receipt.ownershipId)) { throw 'Completed-down journal binds a different generation.' }
+  foreach ($key in $Session.context.binding.Keys) {
+    if (-not [object]::Equals($binding[$key], $Session.context.binding[$key])) { throw 'Completed-down journal binding differs from the exact infrastructure scope.' }
+  }
+  if ($null -eq $ExpectedBinding) { $ExpectedBinding = $binding }
+  $module = Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -PassThru -ErrorAction Stop
+  $journal = & $module { param($Json,$Expected) ConvertFrom-MaesterJournalSnapshot $Json $Expected } $snapshot.Json $ExpectedBinding
+  return @{ Sha256 = $snapshot.Sha256; HasRecords = ($journal.records.Count -gt 0) }
+}
+
 function Get-MaesterGenerationPredecessor {
   param($Session)
   $snapshot = Read-MaesterInfrastructureSnapshot $Session.predecessorPath 256KB
@@ -430,8 +448,10 @@ function Get-MaesterGenerationPredecessor {
     $proof = ConvertFrom-MaesterInfrastructureJson $terminal.Json
     Assert-MaesterInfrastructureFields $proof @('receiptSha256','journalSha256')
     if ($proof.receiptSha256 -cne $snapshot.Sha256) { throw 'The completed-down infrastructure receipt changed.' }
-    $activeJournalHash = if (Test-Path -LiteralPath $journalPath) { (Read-MaesterInfrastructureSnapshot $journalPath 2MB).Sha256 }
-    if ($activeJournalHash -cne $proof.journalSha256 -or $receipt.externalSetupStarted -ne ($null -ne $activeJournalHash)) { throw 'The completed-down journal evidence changed.' }
+    if ($receipt.externalSetupStarted) {
+      $journal = Read-MaesterTerminalSetupJournal $Session $receipt
+      if ($journal.HasRecords -or -not [object]::Equals($proof.journalSha256, $journal.Sha256)) { throw 'The completed-down journal evidence changed or contains external operations.' }
+    } elseif ($null -ne $proof.journalSha256 -or (Test-Path -LiteralPath $journalPath)) { throw 'Unexpected journal evidence for the infrastructure-only completed down.' }
     $terminalHash = $terminal.Sha256
   } elseif (Test-Path -LiteralPath $journalPath) { throw 'An external setup journal requires separate generation reconciliation.' }
   elseif ($receipt.state -cne 'Created' -or $receipt.externalSetupStarted) {
@@ -816,10 +836,12 @@ function Complete-MaesterInfrastructureDown {
   param(
     [Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
     [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
-    [Collections.IDictionary]$JournalBinding
+    [Collections.IDictionary]$JournalBinding, [guid]$ExpectedOwnershipId = [guid]::Empty, [switch]$VerifyOnly
   )
   $target = @{} + $PSBoundParameters
   $target.Remove('JournalBinding')
+  $target.Remove('ExpectedOwnershipId')
+  $target.Remove('VerifyOnly')
   $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
@@ -828,6 +850,9 @@ function Complete-MaesterInfrastructureDown {
       $snapshot = Read-MaesterInfrastructureReceipt $session -IncludeSnapshot
       if (-not $snapshot) { throw 'Completed-down evidence requires the original infrastructure receipt.' }
       $receipt = $snapshot.Receipt
+      if ($ExpectedOwnershipId -ne [guid]::Empty -and $receipt.ownershipId -cne $ExpectedOwnershipId.ToString()) {
+        throw 'The infrastructure generation changed before postdown completion.'
+      }
       if (-not $receipt -or $receipt.state -cne 'Ready' -or $receipt.lockStates.Values -ccontains 'PendingRemoval' -or
           $receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Completed-down evidence requires a ready, unchanged and reconciled infrastructure receipt.' }
       Get-AzCliSubscriptionContext -SubscriptionId $context.binding.subscriptionId -TenantId $context.binding.tenantId | Out-Null
@@ -838,20 +863,16 @@ function Complete-MaesterInfrastructureDown {
         $null = Get-MaesterGenerationPredecessor $session
         return [pscustomobject]@{ Status = 'AlreadyCompleted' }
       }
+      if ($VerifyOnly) { throw 'The verified terminal checkpoint is missing.' }
       $journalPath = Get-MaesterGenerationJournalPath $session
       $journalHash = $null
       if ($receipt.externalSetupStarted) {
         if (-not $session.generation -or -not $JournalBinding -or $JournalBinding['infrastructureOwnershipId'] -cne $receipt.ownershipId) {
           return [pscustomobject]@{ Status = 'ExternalEvidenceRequired' }
         }
-        foreach ($key in $context.binding.Keys) {
-          if ($JournalBinding[$key] -cne $context.binding[$key]) { throw 'Completed-down journal binding differs from the exact infrastructure scope.' }
-        }
-        $journalModule = Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -PassThru -ErrorAction Stop
-        $journalSnapshot = Read-MaesterInfrastructureSnapshot $journalPath 2MB
-        $journal = & $journalModule { param($Json,$Binding) ConvertFrom-MaesterJournalSnapshot $Json $Binding } $journalSnapshot.Json $JournalBinding
-        if ($journal.records.Count) { return [pscustomobject]@{ Status = 'ExternalEvidenceRequired' } }
-        $journalHash = $journalSnapshot.Sha256
+        $journal = Read-MaesterTerminalSetupJournal $session $receipt $JournalBinding
+        if ($journal.HasRecords) { return [pscustomobject]@{ Status = 'ExternalEvidenceRequired' } }
+        $journalHash = $journal.Sha256
       } elseif (Test-Path -LiteralPath $journalPath) { throw 'An unexpected setup journal prevents terminal infrastructure evidence.' }
       Write-MaesterInfrastructureJson $path ([ordered]@{ receiptSha256 = $snapshot.Sha256; journalSha256 = $journalHash })
       return [pscustomobject]@{ Status = 'Completed' }
@@ -868,10 +889,15 @@ function Resolve-MaesterInfrastructureBinding {
   try {
     $receipt = Read-MaesterInfrastructureReceipt $session
     if (-not $receipt -or $receipt.state -ne 'Ready') { throw 'A complete infrastructure ownership receipt is required.' }
+    $terminalDown = Test-Path -LiteralPath "$($session.path).terminal"
+    if ($terminalDown) {
+      $journalLock = Open-MaesterGenerationJournalLock $session
+      try { $null = Get-MaesterGenerationPredecessor $session } finally { $journalLock.Dispose() }
+    }
     return [pscustomobject]@{
       EnvironmentName = $receipt.binding.environmentName; SolutionName = $receipt.binding.solutionName;
       TenantId = $receipt.binding.tenantId; SubscriptionId = $receipt.binding.subscriptionId;
-      ResourceGroupId = $receipt.binding.resourceGroupId; ResourceGroupName = $context.resourceGroupName; TerminalDown = (Test-Path -LiteralPath "$($session.path).terminal");
+      ResourceGroupId = $receipt.binding.resourceGroupId; ResourceGroupName = $context.resourceGroupName; TerminalDown = $terminalDown; OwnershipId = $receipt.ownershipId;
       InfrastructureOwnershipId = if ($session.generation) { $receipt.ownershipId }; OwnedResourceIds = @($receipt.resourceIds); OwnedLockIds = @($receipt.lockIds); State = $receipt.state; ExternalSetupStarted = $receipt.externalSetupStarted
     }
   } finally { $session.lock.Dispose() }

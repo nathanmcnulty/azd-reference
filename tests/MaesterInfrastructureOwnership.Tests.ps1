@@ -310,6 +310,55 @@ Describe 'Fresh dedicated resource-group ownership' {
       { Resolve-MaesterInfrastructureBinding @parameters } | Should -Throw '*terminal proof differs*'
     }
 
+    It 'refuses to complete a different ownership ID captured before down' {
+      Set-TrialAbsent
+      { Complete-MaesterInfrastructureDown @parameters -ExpectedOwnershipId $reset.SuccessorId } | Should -Throw '*generation changed*'
+      "$receiptPath.terminal" | Should -Not -Exist
+    }
+
+    It 'validates terminal evidence before reporting a successful PostDown plan' {
+      Set-TrialAbsent
+      Set-Content -LiteralPath "$receiptPath.terminal" -Value '{malformed'
+      $hook = Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1'
+      { & $hook @parameters -Phase PostDown -PlanOnly } | Should -Throw
+    }
+
+    It 'does not report infrastructure-only completion when external setup is recorded during the PostDown read' {
+      Set-TrialAbsent
+      Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
+        $path = $global:InfrastructureTestState.ReceiptPath
+        $changedReceipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+        $changedReceipt.externalSetupStarted = $true
+        $changedReceipt | ConvertTo-Json -Depth 15 -Compress | Set-Content -LiteralPath $path
+        @{StatusCode=404;Value=$null}
+      }
+      $hook = Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1'
+      { & $hook @parameters -Phase PostDown } | Should -Throw '*external*'
+      "$receiptPath.terminal" | Should -Not -Exist
+    }
+
+    It 'does not open a successor for terminal evidence that points to a nonempty journal' {
+      Set-TrialAbsent
+      $null = Complete-MaesterInfrastructureDown @parameters
+      Start-TestSuccessor
+      $registration = Register-MaesterExternalSetupStarted @parameters -ExpectedInfrastructureOwnershipId $reset.SuccessorId
+      $journalBinding.infrastructureOwnershipId = $registration.InfrastructureOwnershipId
+      $journal = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $journalBinding
+      try {
+        $null = Start-MaesterOwnedOperation -Session $journal -Key 'fixture/role' -Kind GraphAppRoleAssignment -PlanHash ('a'*64) -Ownership Created -Expected @{
+          principalId='44444444-4444-4444-8444-444444444444';resourceId='55555555-5555-4555-8555-555555555555';appRoleId='66666666-6666-4666-8666-666666666666'
+        }
+      } finally { $journal.Dispose() }
+      $activeJournal = Join-Path (Split-Path $receiptPath) "maester-setup-ownership.json.$($reset.SuccessorId.ToString('N'))"
+      @{
+        receiptSha256 = (Get-FileHash -LiteralPath $arm.ReceiptPath).Hash.ToLowerInvariant()
+        journalSha256 = (Get-FileHash -LiteralPath $activeJournal).Hash.ToLowerInvariant()
+      } | ConvertTo-Json -Compress | Set-Content -LiteralPath "$($arm.ReceiptPath).terminal"
+      Set-TrialAbsent
+      $reset.SuccessorId = [guid]::NewGuid()
+      { Invoke-MaesterInfrastructureGenerationSwitch @reset } | Should -Throw '*journal*'
+    }
+
     It 'retains a nonempty setup journal and does not authorize reset from it' {
       Set-TrialAbsent
       $null = Complete-MaesterInfrastructureDown @parameters
