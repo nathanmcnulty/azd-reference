@@ -4,15 +4,15 @@ $ErrorActionPreference='Stop'
 Import-Module (Join-Path $PSScriptRoot 'Azd.SecurityAutomation.psm1') -Force
 $raw = & azd env get-values --output json
 if ($LASTEXITCODE -ne 0) { throw 'Unable to read the selected azd environment.' }
-$values = ($raw -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
+$values = ConvertFrom-SecurityAzdEnvironment ($raw -join "`n")
 if ($values.SECURITY_COMPUTE_MODE -eq 'none') { Write-Information 'Local mode: use Invoke-Solution with an explicit evidence snapshot.' -InformationAction Continue; return }
 if ($values.SECURITY_COMPUTE_MODE -notin @('function','automation','logic-app')) { throw 'Invalid SECURITY_COMPUTE_MODE.' }
 if ($values.AZURE_ENV_NAME -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z') { throw 'An explicit AZURE_ENV_NAME is required for hosted deployment.' }
 $environmentName = $values.AZURE_ENV_NAME
 $refreshSchedule = $values.SECURITY_COMPUTE_MODE -in @('automation','logic-app')
 $scheduleIntent = $values.SECURITY_SCHEDULE_ENABLED
-if ($refreshSchedule -and ($scheduleIntent -isnot [string] -or $scheduleIntent -notin @('true','false'))) {
-    throw 'SECURITY_SCHEDULE_ENABLED must be true or false for scheduled deployment.'
+if ($scheduleIntent -isnot [string] -or $scheduleIntent -notin @('true','false')) {
+    throw 'SECURITY_SCHEDULE_ENABLED must be explicitly true or false for hosted deployment.'
 }
 $expectedBundle = @{
     SECURITY_BUNDLE_BLOB = $values.SECURITY_BUNDLE_BLOB
@@ -25,8 +25,8 @@ $compute = if ($values.SECURITY_COMPUTE_MODE -eq 'function') {
 function Assert-DeploymentEnvironment {
     $currentRaw = & azd env get-values --environment $environmentName --output json
     if ($LASTEXITCODE -ne 0) { throw 'Unable to verify the captured azd environment.' }
-    $current = ($currentRaw -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
-    foreach ($key in @('AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_TENANT_ID','AZURE_RESOURCE_GROUP','SECURITY_STORAGE_ACCOUNT','SECURITY_COMPUTE_MODE','SECURITY_FUNCTION_APP','SECURITY_AUTOMATION_ACCOUNT')) {
+    $current = ConvertFrom-SecurityAzdEnvironment ($currentRaw -join "`n")
+    foreach ($key in @('AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_TENANT_ID','AZURE_RESOURCE_GROUP','SECURITY_STORAGE_ACCOUNT','SECURITY_COMPUTE_MODE','SECURITY_FUNCTION_APP','SECURITY_AUTOMATION_ACCOUNT','SECURITY_DEPLOYED_COMPUTE_MODE')) {
         if ($current[$key] -cne $values[$key]) { throw 'The captured azd deployment target changed; restart with the intended environment.' }
     }
     if (-not [object]::Equals($current.SECURITY_SCHEDULE_ENABLED, $scheduleIntent)) {
@@ -67,7 +67,8 @@ $bundleMetadata = [ordered]@{
 }
 foreach ($entry in $bundleMetadata.GetEnumerator()) {
     Assert-DeploymentTarget
-    & azd env set $entry.Key $entry.Value --environment $environmentName
+    $existingKey = $values.Keys | Where-Object { $_ -ieq $entry.Key }
+    & azd env set ($existingKey ?? $entry.Key) $entry.Value --environment $environmentName
     if ($LASTEXITCODE -ne 0) { throw 'Published source, but failed to record immutable package metadata.' }
     $expectedBundle[$entry.Key] = $entry.Value
 }
@@ -80,6 +81,7 @@ if ($refreshSchedule) {
     if ($LASTEXITCODE -ne 0) { throw 'Source published, but scheduled bundle parameters were not refreshed. Keep scheduling disabled.' }
 }
 Assert-DeploymentTarget
-& azd env set SECURITY_DEPLOYED_COMPUTE_MODE $values.SECURITY_COMPUTE_MODE --environment $environmentName
+$existingModeKey = $values.Keys | Where-Object { $_ -ieq 'SECURITY_DEPLOYED_COMPUTE_MODE' }
+& azd env set ($existingModeKey ?? 'SECURITY_DEPLOYED_COMPUTE_MODE') $values.SECURITY_COMPUTE_MODE --environment $environmentName
 if ($LASTEXITCODE -ne 0) { throw 'Failed to record the deployed compute mode.' }
 $published

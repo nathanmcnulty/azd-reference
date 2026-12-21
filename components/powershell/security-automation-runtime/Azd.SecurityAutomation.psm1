@@ -440,4 +440,25 @@ function Invoke-HostedSecurityBundle {
 }
 }
 
-Export-ModuleMember -Function New-SecurityInvocationContext,Resolve-SecurityEvidencePath,Assert-SecurityAzureTarget,Assert-SecurityAzureResource,Get-SecurityAccessToken,Invoke-SecurityGraphRead,Resolve-SecurityBundlePath,Invoke-SecurityBundle,Invoke-SecurityBlobTransfer,Invoke-HostedSecurityBundle
+function ConvertFrom-SecurityAzdEnvironment {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Json)
+
+    try { $document = [System.Text.Json.JsonDocument]::Parse($Json) }
+    catch { throw 'The selected azd environment did not return valid JSON.' }
+    try {
+        if ($document.RootElement.ValueKind -ne [System.Text.Json.JsonValueKind]::Object) {
+            throw 'The selected azd environment JSON must be an object.'
+        }
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($property in $document.RootElement.EnumerateObject()) {
+            if (-not $names.Add($property.Name)) { throw 'The selected azd environment contains an ambiguous key.' }
+        }
+    } finally { $document.Dispose() }
+
+    $parsed = ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String
+    $values = [hashtable]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in $parsed.GetEnumerator()) { $values.Add($entry.Key, $entry.Value) }
+    return $values
+}
+
+Export-ModuleMember -Function ConvertFrom-SecurityAzdEnvironment,New-SecurityInvocationContext,Resolve-SecurityEvidencePath,Assert-SecurityAzureTarget,Assert-SecurityAzureResource,Get-SecurityAccessToken,Invoke-SecurityGraphRead,Resolve-SecurityBundlePath,Invoke-SecurityBundle,Invoke-SecurityBlobTransfer,Invoke-HostedSecurityBundle
