@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- Allow existing 0.2.1 pilot consumers to synchronize the reviewed worker recipe and content-policy ledger with their existing component lock intact. The worker recipe and supported Maester pairings retain the bytes verified in #204.
+
 ## 0.2.1
 
 - Build the worker with the exact Maester 2.2.0 or 2.3.0 package and matching approved template. Keep 2.2.0 as the default and reject unsupported versions or mismatched hash overrides.
