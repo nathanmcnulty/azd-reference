@@ -171,6 +171,51 @@ Describe 'Fresh dedicated resource-group ownership' {
       (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
     }
 
+    It 'rejects a checkpoint whose successor differs from the approved plan' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $null = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash
+      $path = "$receiptPath.generation"
+      $checkpoint = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -DateKind String
+      $checkpoint.generationId = '55555555555545558555555555555555'
+      $checkpoint | ConvertTo-Json -Compress | Set-Content -LiteralPath $path
+      { Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash } | Should -Throw
+      $arm.ReceiptPath = "$receiptPath.$($checkpoint.generationId)"
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw
+      $arm.Requests.Method | Should -Not -Contain 'PUT'
+    }
+
+    It 'rejects source drift while pinning the successor azd group' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $null = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash
+      $arm.ReceiptPath = "$receiptPath.$($preview.GenerationId)"
+      $arm.Requests.Clear()
+      Mock Set-MaesterInfrastructureResourceGroup -ModuleName Maester-InfrastructureOwnership {
+        Add-Content -LiteralPath (Join-Path $ProjectRoot 'infra/main.bicep') '// changed after approval during the azd group pin'
+      }
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*sources*'
+      $arm.Requests.Method | Should -Not -Contain 'PUT'
+    }
+
+    It 'refuses to open a writable old-schema journal once the generation is committed' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $null = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash
+      Import-Module (Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Maester-OwnershipJournal.psm1') -Force
+      $binding = @{
+        environmentName='fresh'; solutionName='function-app'; tenantId=$parameters.TenantId;
+        subscriptionId=$parameters.SubscriptionId; resourceGroupId=$groupId;
+        setupClientId='33333333-3333-4333-8333-333333333333'
+      }
+      {
+        $journalSession = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+        try {
+          $null=Start-MaesterOwnedOperation -Session $journalSession -Key 'synthetic/review' -Kind GraphAppRoleAssignment -PlanHash ('a'*64) -Ownership Created -Expected @{
+            principalId='44444444-4444-4444-8444-444444444444'; resourceId='55555555-5555-4555-8555-555555555555'; appRoleId='66666666-6666-4666-8666-666666666666'
+          }
+        } finally { $journalSession.Dispose() }
+      } | Should -Throw '*generation*'
+      (Join-Path (Split-Path $receiptPath) 'maester-setup-ownership.json') | Should -Not -Exist
+    }
+
     It 'preserves a recoverable transition when publication fails before the pointer moves' {
       $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
       Mock Write-MaesterInfrastructureJson -ModuleName Maester-InfrastructureOwnership { throw 'synthetic publish interruption' }

@@ -577,6 +577,9 @@ function Open-MaesterOwnershipJournal {
   } while ($null -eq $lock)
   $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
   try {
+    $generationPath = Join-Path ([IO.Path]::GetDirectoryName($path)) 'maester-infrastructure-ownership.json.generation'
+    Assert-MaesterJournalSafePath $generationPath
+    if (Test-Path -LiteralPath $generationPath) { throw 'Legacy ownership journal binding cannot open a switched infrastructure generation.' }
     Assert-MaesterJournalSession $session | Out-Null
     if ([IO.File]::Exists($path)) { Read-MaesterJournalFile $session | Out-Null }
     elseif ($RequireExisting) { throw 'Ownership journal disappeared while opening its lifecycle lock.' }

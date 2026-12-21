@@ -129,6 +129,10 @@ function Open-MaesterInfrastructureReceipt {
       }
       $predecessor = Get-MaesterGenerationPredecessor $session
       if ($predecessor.Sha256 -cne $generation.predecessorSha256) { throw 'The retained infrastructure predecessor changed.' }
+      $plan = New-MaesterInfrastructureGenerationPlan $Context $predecessor $generation.operatorId $generation.generationId $generation.expiresUtc
+      if ((Get-MaesterInfrastructureHash (ConvertTo-Json -InputObject $plan -Depth 8 -Compress)) -cne $generation.planHash) {
+        throw 'Infrastructure generation checkpoint does not match the approved plan.'
+      }
       $session.generation = $generation
       $session.predecessorSourceHash = $predecessor.Receipt.sourceHash
       $session.path = "$path.$($generation.generationId)"
@@ -201,6 +205,9 @@ function Read-MaesterInfrastructureReceipt {
   $receipt = ConvertFrom-MaesterInfrastructureReceipt $json $Session.context
   if ($Session.generation -and $receipt.ownershipId -cne [guid]::ParseExact($Session.generation.generationId, 'N').ToString()) {
     throw 'The successor receipt belongs to a different infrastructure generation.'
+  }
+  if ($Session.generation -and $receipt.sourceHash -cne $Session.predecessorSourceHash) {
+    throw 'The successor receipt sources differ from the approved generation.'
   }
   return $receipt
 }
@@ -396,6 +403,20 @@ function Open-MaesterGenerationJournalLock {
   }
 }
 
+function New-MaesterInfrastructureGenerationPlan {
+  param($Context, $Predecessor, [string]$OperatorId, [string]$GenerationId, [string]$ExpiresUtc)
+  [ordered]@{
+    action = 'SwitchInterruptedInfrastructureGeneration'
+    projectRoot = $Context.root
+    binding = $Context.binding
+    predecessorSha256 = $Predecessor.Sha256
+    sourceHash = $Predecessor.Receipt.sourceHash
+    operatorId = $OperatorId
+    generationId = $GenerationId
+    expiresUtc = $ExpiresUtc
+  }
+}
+
 function Invoke-MaesterInfrastructureGenerationSwitch {
   [CmdletBinding()]
   param(
@@ -422,16 +443,7 @@ function Invoke-MaesterInfrastructureGenerationSwitch {
       $sourceHash = Get-MaesterInfrastructureSourceHash $context.root
       if ($predecessor.Receipt.sourceHash -cne $sourceHash) { throw 'Infrastructure sources differ from the generation predecessor.' }
       if ($predecessor.Receipt.ownershipId -ieq $SuccessorId.ToString()) { throw 'A successor cannot reuse the predecessor identity.' }
-      $plan = [ordered]@{
-        action = 'SwitchInterruptedInfrastructureGeneration'
-        projectRoot = $context.root
-        binding = $context.binding
-        predecessorSha256 = $predecessor.Sha256
-        sourceHash = $sourceHash
-        operatorId = $OperatorId.ToString()
-        generationId = $SuccessorId.ToString('N')
-        expiresUtc = $ExpiresAt.ToUniversalTime().ToString('o')
-      }
+      $plan = New-MaesterInfrastructureGenerationPlan $context $predecessor $OperatorId.ToString() $SuccessorId.ToString('N') $ExpiresAt.ToUniversalTime().ToString('o')
       $planHash = Get-MaesterInfrastructureHash (ConvertTo-Json -InputObject $plan -Depth 8 -Compress)
       if ($ApprovedPlanHash -and $ApprovedPlanHash -cne $planHash) { throw 'The generation switch approval no longer matches the exact plan.' }
       if ($session.generation) {
@@ -536,10 +548,14 @@ function Initialize-MaesterInfrastructureOwnership {
     $location = [string]$context.values['AZURE_LOCATION']
     if ($location -cnotmatch '^[a-zA-Z0-9]+$') { throw 'An explicit Azure location is required before resource-group creation.' }
     Set-MaesterInfrastructureResourceGroup $EnvironmentName $context.resourceGroupName $context.root
+    $sourceHash = Get-MaesterInfrastructureSourceHash $context.root
+    if ($session.generation -and $sourceHash -cne $session.predecessorSourceHash) {
+      throw 'Infrastructure sources changed while pinning the approved successor.'
+    }
     $newOwnershipId = if ($session.generation) { [guid]::ParseExact($session.generation.generationId, 'N').ToString() } else { [guid]::NewGuid().ToString() }
     $receipt = [ordered]@{
       schemaVersion = 1; binding = $context.binding; state = 'Pending'; ownershipId = $newOwnershipId;
-      sourceHash = Get-MaesterInfrastructureSourceHash $context.root; preexistenceStatus = 404; createStatus = 0;
+      sourceHash = $sourceHash; preexistenceStatus = 404; createStatus = 0;
       createdAt = [DateTimeOffset]::UtcNow.ToString('o'); resourceIds = @(); lockIds = @(); lockStates = @{}; externalSetupStarted = $false
     }
     Write-MaesterInfrastructureReceipt $session $receipt
