@@ -77,6 +77,40 @@ Describe 'Fresh dedicated resource-group ownership' {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     Remove-Variable InfrastructureTestState -Scope Global -ErrorAction SilentlyContinue
   }
+  It 'observes ARM using only GET and keeps <scenario> blocked' -ForEach @(
+    @{ scenario = 'same'; observation = 'ListedIdsMatch' }
+    @{ scenario = 'extra'; observation = 'ResourceDrift' }
+    @{ scenario = 'missing'; observation = 'ResourceDrift' }
+    @{ scenario = 'partial'; observation = 'Unresolved' }
+    @{ scenario = 'lock'; observation = 'LockDrift' }
+    @{ scenario = 'absent'; observation = 'GroupAbsent' }
+    @{ scenario = 'other404'; observation = 'Unresolved' }
+  ) {
+    Complete-TestInfrastructure
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $review = $parameters.Clone()
+    $review.Remove('ProjectRoot')
+    $review.ResourceGroupName = 'rg-fresh'
+    $review.SourceHash = $receipt.sourceHash
+    $review.OwnershipId = $receipt.ownershipId
+    $review.Snapshot = [IO.File]::ReadAllBytes($receiptPath)
+    $arm = $global:InfrastructureTestState
+    $arm.Requests.Clear()
+    switch ($scenario) {
+      extra { $arm.ResourceIds += "$groupId/providers/Microsoft.Storage/storageAccounts/stother" }
+      missing { $arm.ResourceIds = @() }
+      partial { $arm.ResourceNextLink = 'https://example.invalid/' }
+      lock { $arm.LockIds = @($lockId) }
+      absent { $arm.GetStatus = 404; $arm.Group = @{ error = @{ code = 'ResourceGroupNotFound' } } }
+      other404 { $arm.GetStatus = 404; $arm.Group = $null }
+    }
+    $result = Get-MaesterRecoveryReview @review -ObserveArm
+    $result.Status | Should -BeExactly 'Blocked'
+    $result.ArmObservation | Should -BeExactly $observation
+    $arm.Requests.Count | Should -BeGreaterThan 0
+    foreach ($request in $arm.Requests) { $request.Method | Should -BeExactly 'GET' }
+  }
+
   It 'reviews <state> twice without replay or checkpoint changes' -ForEach @(
     @{ state = 'Pending'; reason = 'UncertainCreate' }
     @{ state = 'Created'; reason = 'IncompleteInventory' }

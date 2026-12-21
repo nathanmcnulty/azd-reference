@@ -188,9 +188,10 @@ function Get-MaesterRecoveryReview {
     [Parameter(Mandatory)][string]$SolutionName,
     [Parameter(Mandatory)][guid]$TenantId,
     [Parameter(Mandatory)][guid]$SubscriptionId,
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_.()-]+$')][string]$ResourceGroupName,
+    [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9_.()-]{1,90}\z')][string]$ResourceGroupName,
     [Parameter(Mandatory)][guid]$OwnershipId,
-    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash,
+    [switch]$ObserveArm
   )
   $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingReceipt'; SnapshotSha256 = $null }
   if ($null -eq $Snapshot) { return [pscustomobject]$result }
@@ -221,7 +222,44 @@ function Get-MaesterRecoveryReview {
   } else {
     'RequiresJournalAndProviderReview'
   }
+  if ($ObserveArm -and $result.Reason -ne 'EvidenceConflict') {
+    try {
+      $result.ArmObservation = Get-MaesterRecoveryObservation $context $receipt
+    } catch {
+      $result.ArmObservation = 'Unresolved'
+    }
+  }
   return [pscustomobject]$result
+}
+
+function Get-MaesterRecoveryObservation {
+  param($Context, $Receipt)
+  $binding = $Context.binding
+  Get-AzCliSubscriptionContext -TenantId $binding.tenantId -SubscriptionId $binding.subscriptionId | Out-Null
+  $id = $binding.resourceGroupId
+  $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
+  if ($group.StatusCode -eq 404 -and $group.Value -is [Collections.IDictionary] -and
+      $group.Value['error'] -is [Collections.IDictionary] -and
+      [object]::Equals($group.Value['error']['code'], 'ResourceGroupNotFound')) {
+    return 'GroupAbsent'
+  }
+  Assert-MaesterInfrastructureGroup $group $Receipt $Context
+  if ($Receipt.state -ne 'Ready') { return 'UnclassifiedGroup' }
+
+  $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01"
+  $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
+  foreach ($lock in $locks) {
+    if ($lock.properties -isnot [Collections.IDictionary] -or
+        -not [object]::Equals($lock.properties['level'], 'CanNotDelete')) { return 'LockDrift' }
+  }
+  $expectedResources = @($Receipt.resourceIds | Where-Object { $_ -notin $Receipt.lockIds })
+  $expectedLocks = @($Receipt.lockIds | Where-Object { $Receipt.lockStates[$_] -eq 'Present' })
+  $comparer = [StringComparer]::OrdinalIgnoreCase
+  $resourceSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedResources, $comparer)
+  $lockSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedLocks, $comparer)
+  if (-not $lockSet.SetEquals([string[]]@($locks | ForEach-Object { $_.id }))) { return 'LockDrift' }
+  if (-not $resourceSet.SetEquals([string[]]@($resources | ForEach-Object { $_.id }))) { return 'ResourceDrift' }
+  return 'ListedIdsMatch'
 }
 
 function ConvertFrom-MaesterInfrastructureReceipt {

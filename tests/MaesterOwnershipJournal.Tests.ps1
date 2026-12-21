@@ -28,6 +28,24 @@ Describe 'Durable environment-bound Maester ownership journal' {
   }
 
   AfterEach { if ($null -ne $session) { $session.Dispose() } }
+  It 'preserves uncertain setup evidence and verifies the original setup client' {
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+    $empty = [IO.File]::ReadAllBytes($path)
+    (Get-MaesterJournalRecoveryReview $empty $binding).Reason | Should -BeExactly 'RequiresExternalVerification'
+    Start-MaesterOwnedOperation -Session $session @parameters | Out-Null
+    $snapshot = [IO.File]::ReadAllBytes($path)
+    $digest = (Get-FileHash -LiteralPath $path).Hash
+    foreach ($attempt in 1..2) {
+      $review = Get-MaesterJournalRecoveryReview $snapshot $binding
+      $review.Reason | Should -BeExactly 'UncertainOperation'
+      $review.Status | Should -BeExactly 'Blocked'
+      $review.SnapshotSha256 | Should -Be $digest
+    }
+    $binding.setupClientId = [guid]::NewGuid().ToString()
+    (Get-MaesterJournalRecoveryReview $snapshot $binding).Reason | Should -BeExactly 'InvalidOrMismatchedJournal'
+    (Get-FileHash -LiteralPath $path).Hash | Should -Be $digest
+  }
+
 
   It 'creates only the fixed selected-environment file and reopens persisted entries' {
     $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
@@ -455,7 +473,6 @@ Describe 'Bounded owned repository publication successors' {
     $successor = @{Session=$session;Key='publication:next';Kind='AdoRepositoryPublication';Ownership='Mutation';PlanHash=('c'*64);Expected=$target;Before=@{commitId=('a'*40)};After=@{commitId=('b'*40);files=@(@{path='azure-pipelines.yml';blobId=('e'*40)})};CoveredByOperationId=$parent.operationId;SupersedesOperationId=$first.operationId}
   }
   AfterEach { if ($null -ne $session) { $session.Dispose() } }
-
   It 'durably appends pending intent and completes a linear update without changing its predecessor' {
     $next = Start-MaesterOwnedOperation @successor
     $journal = Get-MaesterOwnershipJournal $session

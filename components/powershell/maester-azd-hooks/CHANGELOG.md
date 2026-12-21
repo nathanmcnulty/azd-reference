@@ -2,7 +2,7 @@
 
 ## 4.1.0 - 2026-12-21
 
-- Add offline infrastructure snapshot review for recovery triage. All decisions remain blocked.
+- Add offline infrastructure and setup journal review plus optional ARM observations for recovery triage. All decisions remain blocked.
 
 ## 4.0.4 - 2026-12-16
 
