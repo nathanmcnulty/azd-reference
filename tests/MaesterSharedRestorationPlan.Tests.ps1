@@ -8,6 +8,51 @@ BeforeAll {
     $evidence.observations[0].exactIds = Copy-TestValue $journal.records[0].exactIds
   }
   function Get-TestPlan { Get-MaesterSharedRestorationPlan -Journal $journal -Binding $binding -Evidence $evidence -Protection $protection -Now $now }
+  function Set-TestGrantInventory {
+    $evidence.observations[0].grantInventory = @{
+      complete = $true
+      observedUtc = $now.AddSeconds(-45).ToString('o')
+      entries = @(@{
+        grantId = $record.exactIds.grantId
+        clientId = $record.expected.clientId
+        resourceId = $record.expected.resourceId
+        consentType = 'AllPrincipals'
+        principalId = $null
+        scopes = @($evidence.observations[0].values.scopes.Clone())
+      })
+    }
+  }
+  function Set-TestGrant {
+    $record.kind = 'OAuth2PermissionGrant'
+    $record.key = 'grant:test'
+    $record.expected = @{clientId='55555555-5555-4555-8555-555555555555';resourceId='66666666-6666-4666-8666-666666666666';consentType='AllPrincipals'}
+    $record.exactIds = @{grantId='opaque-grant-id'}
+    $record.before = @{scopes=@('User.Read')}
+    $record.after = @{scopes=@('User.Read','Group.Read.All')}
+    $evidence.observations[0].principalId = $null
+    $evidence.observations[0].values = Copy-TestValue $record.after
+    Update-TestEvidence
+    Set-TestGrantInventory
+  }
+  function Set-TestEasyAuth {
+    $record.kind = 'WebAppAuthConfiguration'
+    $record.key = 'auth:test'
+    $site = "$($binding.resourceGroupId)/providers/Microsoft.Web/sites/maester/slots/staging"
+    $record.expected = @{webAppResourceId=$site;appId=$record.expected.appId}
+    $record.exactIds = @{webAppResourceId=$site}
+    $record.before = @{
+      enabled=$true;issuer="https://login.microsoftonline.com/$($binding.tenantId)/v2.0";allowedAudiences=@()
+      allowedGroups=@();excludedPaths=@('/ready');requireAuthentication=$false;requireHttps=$true
+      unauthenticatedClientAction='Return401';defaultProvider='azureactivedirectory';tokenStoreEnabled=$false
+      clientId=$record.expected.appId
+    }
+    $record.after = Copy-TestValue $record.before
+    $record.after.requireAuthentication = $true
+    $evidence.observations[0].authSettingsResourceId = "$site/config/authsettingsV2"
+    $evidence.observations[0].values = Copy-TestValue $record.after
+    $protection.groupIds = @()
+    Update-TestEvidence
+  }
 }
 Describe 'Offline shared mutation concurrency contract' {
   BeforeEach {
@@ -179,8 +224,7 @@ Describe 'Offline shared mutation concurrency contract' {
     $evidence.observations[0].observedUtc=$now.AddSeconds(-30).ToString('o'); (Get-TestPlan).planHash | Should -Not -BeExactly $b
   }
   It 'supports only an explicit AllPrincipals OAuth tuple and preserved scope snapshot' {
-    $record.kind='OAuth2PermissionGrant';$record.key='grant:test';$record.expected=@{clientId='55555555-5555-4555-8555-555555555555';resourceId='66666666-6666-4666-8666-666666666666';consentType='AllPrincipals'};$record.exactIds=@{grantId='opaque-grant-id'};$record.before=@{scopes=@('User.Read')};$record.after=@{scopes=@('User.Read','Group.Read.All')}
-    $evidence.observations[0].principalId=$null;$evidence.observations[0].values=Copy-TestValue $record.after;Update-TestEvidence
+    Set-TestGrant
     (Get-TestPlan).operations[0].status | Should -BeExactly 'reviewCandidate'
     $prior=Copy-TestValue $record; $prior.operationId='77777777-7777-4777-8777-777777777777'; $prior.key='grant:prior'; $prior.state='deleted'
     $prior.expected.clientId='88888888-8888-4888-8888-888888888888'
@@ -190,7 +234,8 @@ Describe 'Offline shared mutation concurrency contract' {
     Update-TestEvidence
     (Get-TestPlan).operations[0].reason | Should -BeExactly 'repeatedTargetNeedsGenerationContract'
     $journal.records=@($record); Update-TestEvidence
-    $evidence.observations[0].values.scopes+= 'Mail.Read'; (Get-TestPlan).operations[0].reason | Should -BeExactly 'concurrentChangeConflict'
+    $evidence.observations[0].values.scopes+= 'Mail.Read'; Set-TestGrantInventory
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'concurrentChangeConflict'
     $evidence.observations[0].principalId='77777777-7777-4777-8777-777777777777'; {Get-TestPlan} | Should -Throw '*conflicting principal*'
     $evidence.observations[0].Remove('principalId'); {Get-TestPlan} | Should -Throw '*explicit provider principalId*'
   }
@@ -199,19 +244,7 @@ Describe 'Offline shared mutation concurrency contract' {
     @{ relationship = 'resourceId'; expectedStatus = 'blocked'; expectedReason = 'protectedIdentity' }
     @{ relationship = 'an unrelated principal'; expectedStatus = 'reviewCandidate'; expectedReason = 'capturedAfterStateMatches' }
   ) {
-    $record.kind = 'OAuth2PermissionGrant'
-    $record.key = 'grant:protection'
-    $record.expected = @{
-      clientId = '55555555-5555-4555-8555-555555555555'
-      resourceId = '66666666-6666-4666-8666-666666666666'
-      consentType = 'AllPrincipals'
-    }
-    $record.exactIds = @{ grantId = 'opaque-grant-id' }
-    $record.before = @{ scopes = @('User.Read') }
-    $record.after = @{ scopes = @('User.Read', 'Group.Read.All') }
-    $evidence.observations[0].principalId = $null
-    $evidence.observations[0].values = Copy-TestValue $record.after
-    Update-TestEvidence
+    Set-TestGrant
 
     $protectedPrincipal = if ($record.expected.ContainsKey($relationship)) {
       $record.expected[$relationship]
@@ -228,6 +261,150 @@ Describe 'Offline shared mutation concurrency contract' {
       $plan.operations[0][$field] | Should -BeFalse
     }
     (ConvertTo-Json -InputObject $journal -Depth 16 -Compress) | Should -BeExactly $original
+  }
+
+  It 'blocks OAuth review for <case>' -ForEach @(
+    @{case='missing list evidence';reason='grantInventoryMissing'}
+    @{case='incomplete pages';reason='grantInventoryIncomplete'}
+    @{case='a stale list read';reason='grantInventoryStale'}
+    @{case='a list read before the checkpoint';reason='grantInventoryPredatesReceipt'}
+    @{case='a replacement grant';reason='grantInventoryDisagreesWithExactRead'}
+    @{case='a disagreeing scope list';reason='grantInventoryDisagreesWithExactRead'}
+    @{case='a missing tuple';reason='grantInventoryDisagreesWithExactRead'}
+    @{case='multiple tenant-wide grants';reason='grantInventoryAmbiguous'}
+  ) {
+    Set-TestGrant
+    # An exact read alone can agree with the journal while a second provider
+    # surface exposes replication delay, a replacement, or concurrent drift.
+    $observation = $evidence.observations[0]
+    $inventory = $observation.grantInventory
+    switch ($case) {
+      'missing list evidence' { $observation.Remove('grantInventory') }
+      'incomplete pages' { $inventory.complete = $false }
+      'a stale list read' {
+        $record.createdUtc = $now.AddMinutes(-22).ToString('o')
+        $record.updatedUtc = $now.AddMinutes(-21).ToString('o')
+        $inventory.observedUtc = $now.AddMinutes(-20).ToString('o')
+        Update-TestEvidence
+      }
+      'a list read before the checkpoint' { $inventory.observedUtc = $now.AddMinutes(-3).ToString('o') }
+      'a replacement grant' { $inventory.entries[0].grantId = 'new-grant-id' }
+      'a disagreeing scope list' { $inventory.entries[0].scopes += 'Mail.Read' }
+      'a missing tuple' { $inventory.entries = @() }
+      'multiple tenant-wide grants' {
+        $duplicate = Copy-TestValue $inventory.entries[0]
+        $duplicate.grantId = 'another-grant-id'
+        $inventory.entries += $duplicate
+      }
+    }
+    $plan = Get-TestPlan
+    $plan.operations[0].status | Should -BeExactly 'blocked'
+    $plan.operations[0].reason | Should -BeExactly $reason
+    $plan.operations[0].mutationAllowed | Should -BeFalse
+  }
+
+  It 'preserves principal-specific grants and does not disclose inventory or scope values' {
+    Set-TestGrant
+    $inventory = $evidence.observations[0].grantInventory
+    $principalGrant = Copy-TestValue $inventory.entries[0]
+    $principalGrant.grantId = 'principal-only-grant'
+    $principalGrant.consentType = 'Principal'
+    $principalGrant.principalId = '77777777-7777-4777-8777-777777777777'
+    $inventory.entries += $principalGrant
+    $plan = Get-TestPlan
+    $plan.operations[0].status | Should -BeExactly 'reviewCandidate'
+    $plan | ConvertTo-Json -Depth 16 | Should -Not -Match 'opaque-grant-id|principal-only-grant|Group.Read.All'
+    $inventory.entries.Count | Should -Be 2
+    $inventory.entries[1].principalId | Should -BeExactly $principalGrant.principalId
+  }
+
+  It 'classifies an OAuth rerun at beforestate without claiming a restore or changing the receipt' {
+    Set-TestGrant
+    $evidence.observations[0].values = Copy-TestValue $record.before
+    Set-TestGrantInventory
+    $original = ConvertTo-Json -InputObject $journal -Depth 16 -Compress
+    $plan = Get-TestPlan
+    $plan.operations[0].status | Should -BeExactly 'alreadyAtBefore'
+    $plan.operations[0].reason | Should -BeExactly 'noWriteNeededNotRestoreProof'
+    (Get-TestPlan).planHash | Should -BeExactly $plan.planHash
+    (ConvertTo-Json -InputObject $journal -Depth 16 -Compress) | Should -BeExactly $original
+  }
+
+  It 'blocks an OAuth reversal that would require an unqualified empty scope update' {
+    Set-TestGrant
+    $record.before.scopes = @()
+    Update-TestEvidence
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'emptyScopeRestoreUnqualified'
+    $record.before.scopes = $null
+    Update-TestEvidence
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'emptyScopeRestoreUnqualified'
+  }
+
+  It 'rejects malformed grant inventory rather than interpreting it as absence' {
+    Set-TestGrant
+    $inventory = $evidence.observations[0].grantInventory
+    $inventory.entries += $inventory.entries[0]
+    { Get-TestPlan } | Should -Throw '*duplicate grant IDs*'
+    $inventory.entries = @($inventory.entries[0])
+    $inventory.entries[0].clientId = '77777777-7777-4777-8777-777777777777'
+    { Get-TestPlan } | Should -Throw '*different client identity*'
+    $inventory.entries[0].clientId = $record.expected.clientId
+    $inventory.entries[0].principalId = '77777777-7777-4777-8777-777777777777'
+    { Get-TestPlan } | Should -Throw '*conflicting principal identity*'
+  }
+
+  It 'reports EasyAuth <case> without qualifying a provider PUT' -ForEach @(
+    @{case='matching after';reason='authWriteBoundaryUnqualified'}
+    @{case='matching before';reason='authProjectionMatchesBefore'}
+    @{case='unrelated path drift';reason='concurrentChangeConflict'}
+    @{case='a protected access group';reason='protectedIdentity'}
+    @{case='missing protected group evidence';reason='protectedGroupEvidenceMissing'}
+    @{case='a mismatched acknowledged client';reason='recordedAuthClientMismatch'}
+  ) {
+    Set-TestEasyAuth
+    switch ($case) {
+      'matching before' { $evidence.observations[0].values = Copy-TestValue $record.before }
+      'unrelated path drift' { $evidence.observations[0].values.excludedPaths += '/other' }
+      'a protected access group' {
+        $protection.groupIds = @('77777777-7777-4777-8777-777777777777')
+        $record.before.allowedGroups = @($protection.groupIds[0])
+        Update-TestEvidence
+      }
+      'missing protected group evidence' { $protection.Remove('groupIds') }
+      'a mismatched acknowledged client' {
+        $record.after.clientId = '77777777-7777-4777-8777-777777777777'
+        Update-TestEvidence
+      }
+    }
+    $plan = Get-TestPlan
+    $plan.operations[0].status | Should -BeExactly 'blocked'
+    $plan.operations[0].reason | Should -BeExactly $reason
+    $plan.executable | Should -BeFalse
+    $plan.operations[0].mutationAllowed | Should -BeFalse
+  }
+
+  It 'rejects an EasyAuth observation for a different slot and rejects unexpected secret fields' {
+    Set-TestEasyAuth
+    $observation = $evidence.observations[0]
+    $path = $observation.authSettingsResourceId
+    $observation.authSettingsResourceId = $path.Replace('/staging/', '/production/')
+    { Get-TestPlan } | Should -Throw '*exact authsettingsV2*'
+    $observation.authSettingsResourceId = $path
+    $observation.values.clientSecret = 'synthetic-secret'
+    { Get-TestPlan } | Should -Throw '*unsupported field*'
+  }
+
+  It 'blocks repeated EasyAuth site generations even when ARM ID casing differs' {
+    Set-TestEasyAuth
+    $prior = Copy-TestValue $record
+    $prior.operationId = '77777777-7777-4777-8777-777777777777'
+    $prior.key = 'auth:prior'
+    $prior.state = 'deleted'
+    $prior.expected.webAppResourceId = $prior.expected.webAppResourceId.Replace('/staging', '/STAGING')
+    $prior.exactIds.webAppResourceId = $prior.expected.webAppResourceId
+    $journal.records += $prior
+    Update-TestEvidence
+    (Get-TestPlan).operations[0].reason | Should -BeExactly 'repeatedTargetNeedsGenerationContract'
   }
 
   It 'does not call provider commands or mutate journal files' {
