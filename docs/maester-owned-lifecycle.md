@@ -93,6 +93,29 @@ The 4.x entrypoint requires both ownership receipts and synchronized lifecycle
 callers. The 1.x `AZDO_PIPELINE_*` environment fields are insufficient to
 migrate an existing definition into this ledger.
 
+### Resume an interrupted Azure DevOps PostDown
+
+Postdown rechecks the exact definition before recording `deleting` and sending
+DELETE. It persists the provider's HTTP 200 or 204 on the same operation under
+the journal lock before checking for absence. A fresh exact GET returning HTTP
+404 after that checkpoint completes the deletion receipt. If absence verification
+or a later cleanup step fails, use the direct `Invoke-MaesterDown.ps1 -Phase
+PostDown` retry printed by the hook and approve the new plan. The retry skips a
+second DELETE and continues once it verifies the acknowledged definition absent.
+An acknowledged definition that is still visible stays unresolved.
+
+A first HTTP 404, a DELETE returning HTTP 404, a lost response or a lost
+acknowledgement checkpoint leaves that exact operation unresolved. This also
+applies to an older `deleting` pipeline receipt without a checkpoint. Preserve
+the journal and the command output. Have an Azure DevOps operator authorized to
+read the bound project confirm the organization, project, exact definition ID
+and, if the definition is visible, its repository, YAML path, branch and revision.
+Collect any provider request IDs or independently retained evidence for the
+original DELETE. Use the [read-only recovery review](maester-ownership-recovery-design.md)
+to document the blocked lifecycle and take the exact evidence to the solution
+owner for reconciliation. A generic not-found response or a name match is
+insufficient. Leave the operation blocked while evidence is incomplete.
+
 ## Hook order and approval
 
 1. **Predown** checks receipts, fresh ARM context, any journal-owned Azure DevOps pipeline definitions and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
