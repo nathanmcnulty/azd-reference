@@ -4,11 +4,12 @@
 concurrency contract before restoring changes to adopted objects. This design
 covers configuration and delegated grants recorded as mutations on shared
 objects. The lifecycle protects their parents and leaves uncovered shared
-mutations visible as cleanup blockers. The offline planner reviewed in
-[#141](https://github.com/nathanmcnulty/azd-reference/pull/141) compares captured
-application and grant values and can identify a review candidate. A candidate
-carries no execution authority. The planner does not cover App Service auth
-configuration. Recovery of the resource group and lifecycle reset belong to
+mutations visible as cleanup blockers. The [offline planner](shared-restoration-concurrency-contract.md)
+compares captured application and grant values and can identify a review candidate.
+It also compares the safe App Service auth projection to detect drift. The
+projection cannot establish the complete provider write boundary, so a match
+remains blocked. A review candidate carries no execution authority. Recovery
+of the resource group and lifecycle reset belong to
 [#135](https://github.com/nathanmcnulty/azd-reference/issues/135).
 
 ## Exact scope and snapshots
