@@ -5,7 +5,7 @@ Import-Module (Join-Path $PSScriptRoot 'Azd.SecurityAutomation.psm1') -Force
 $defaults = @{ SECURITY_COMPUTE_MODE='none'; SECURITY_SCHEDULE_ENABLED='false'; SECURITY_BUNDLE_BLOB='unconfigured.zip'; SECURITY_BUNDLE_SHA256=''; SECURITY_AUTOMATION_START='2030-01-01T00:00:00Z'; SECURITY_PUBLISHER_PRINCIPAL_ID=''; SECURITY_PUBLISHER_PRINCIPAL_TYPE='User' }
 $raw = & azd env get-values --output json
 if ($LASTEXITCODE -ne 0) { throw 'Select or initialize an azd environment first.' }
-$values = ($raw -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
+$values = ConvertFrom-SecurityAzdEnvironment ($raw -join "`n")
 $missing = @($defaults.Keys | Where-Object { -not $values.ContainsKey($_) })
 foreach ($key in $missing) { $values[$key]=$defaults[$key] }
 if ($values.SECURITY_COMPUTE_MODE -notin @('none','function','automation','logic-app')) { throw 'Invalid SECURITY_COMPUTE_MODE.' }
@@ -21,7 +21,7 @@ function Assert-EnvironmentTarget {
     if ($environmentName) {
         $currentRaw = & azd env get-values --environment $environmentName --output json
         if ($LASTEXITCODE -ne 0) { throw 'Unable to verify the captured azd environment.' }
-        $current = ($currentRaw -join "`n") | ConvertFrom-Json -AsHashtable -DateKind String
+        $current = ConvertFrom-SecurityAzdEnvironment ($currentRaw -join "`n")
         foreach ($key in $defaults.Keys) { if (-not $current.ContainsKey($key)) { $current[$key]=$defaults[$key] } }
         foreach ($key in @($defaults.Keys) + @('AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_TENANT_ID','AZURE_RESOURCE_GROUP','SECURITY_AUTOMATION_ACCOUNT','SECURITY_DEPLOYED_COMPUTE_MODE')) {
             if ($current[$key] -cne $values[$key]) { throw 'The captured azd initialization target changed; restart with the intended environment.' }

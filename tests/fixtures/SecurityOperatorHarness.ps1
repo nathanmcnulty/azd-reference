@@ -53,7 +53,19 @@ function global:azd {
                 $snapshot[$key] = $f.UnexpectedConfig.Values[$key]
             }
         }
-        return ($snapshot | ConvertTo-Json)
+        if ($f.MixedEnvironmentKeys) {
+            $mixed = [ordered]@{}
+            foreach ($entry in $snapshot.GetEnumerator()) {
+                $name = $entry.Key -creplace '^AZURE_', 'azurE_' -creplace '^SECURITY_', 'securitY_'
+                $mixed.Add($name, $entry.Value)
+            }
+            $snapshot = $mixed
+        }
+        $json = $snapshot | ConvertTo-Json -Compress
+        if ($f.DuplicateEnvironmentKey -and (-not $f.DuplicateOnNamedRead -or $Arguments -contains '--environment')) {
+            $json = $json.Substring(0,$json.Length-1) + ',"' + $f.DuplicateEnvironmentKey + '":"ambiguous"}'
+        }
+        return $json
     }
     if ((Get-SecurityOperatorArgument $Arguments '--environment') -ne 'approved-environment') { throw 'Unapproved azd mutation target.' }
     if ($Arguments[0] -eq 'env' -and $Arguments[1] -eq 'set') {
@@ -163,7 +175,7 @@ Set-Content -LiteralPath $OutputPath -Value 'offline package bytes'
         Subscription='11111111-1111-4111-8111-111111111111';Tenant='22222222-2222-4222-8222-222222222222'
         DefaultSubscription='33333333-3333-4333-8333-333333333333';DefaultTenant='44444444-4444-4444-8444-444444444444'
         Token=[guid]::NewGuid().ToString('N');State='Enabled';Fault='';DisableAfter='';ScheduleEnabled=$true;SubscriptionReads=0;DisableOnSubscriptionRead=0
-        ScheduleMissing=$false;ScheduleReadMissing=$false;Root=$Root;SelectedEnvironment='approved-environment'
+        ScheduleMissing=$false;ScheduleReadMissing=$false;Root=$Root;SelectedEnvironment='approved-environment';MixedEnvironmentKeys=$false;DuplicateEnvironmentKey='';DuplicateOnNamedRead=$false
         ChangeSelectedOnPackage=$false;ChangeTargetOnPackage=$false;ProvisionedHash=$null
         Events=[Collections.Generic.List[string]]::new();Writes=[Collections.Generic.List[string]]::new()
         Native=[Collections.Generic.List[string]]::new();Http=[Collections.Generic.List[string]]::new()
