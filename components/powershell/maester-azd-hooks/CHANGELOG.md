@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.2 - 2026-12-21
+
+- Add the explicit Maester 2.2.0 permission contract for preprovision, wizard and Graph grant plan/apply. Preserve the legacy Minimal and Extended role sets and bind the runtime version and selected profile to approval.
+
 ## 4.4.0 - 2026-12-21
 
 - Verify exact absence of terminal journaled ARM locks and role assignments at owned scopes before completed-down reset. Reject ambiguous JSON and non-scalar ARM subscription and azd environment identity fields.
