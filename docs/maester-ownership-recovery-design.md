@@ -155,3 +155,27 @@ not-found observation and a
 matching recorded tuple both leave the plan blocked. Shared mutations,
 additional provider kinds, and generation switching require separate
 verification and implementation.
+
+### Interrupted infrastructure-only generation
+
+`Invoke-MaesterInfrastructureGenerationSwitch` offers a bounded switch for a
+proven HTTP 201 create still in the `Created` state, before external setup
+started. It requires the exact named target, unchanged infrastructure source,
+operator object ID verified with a subscription-scoped Graph `/me` read,
+a new successor UUID, and an expiry within fifteen minutes. Preview returns
+the exact approval hash after an authoritative resource-group not-found
+result. Submit that hash and the same inputs to commit the local switch.
+
+The operation takes the infrastructure lock before the setup-journal lock.
+An existing setup journal or another writer blocks the switch. It commits
+one atomic generation checkpoint. The old receipt stays in its original
+location and is verified against the checkpoint hash whenever the new
+generation is opened. A repeated call for the committed plan reads back the
+same successor. A different or expired plan cannot publish a checkpoint.
+The first subsequent initialization requires fresh authoritative group
+absence and a new HTTP 201 create proof with the successor ID.
+
+This slice blocks external setup on the successor and does not handle
+completed down, uncertain creates, lost receipts, or adoption. Those paths
+still require generation-aware bindings in setup and teardown callers,
+verification of every external target, and separate approval.

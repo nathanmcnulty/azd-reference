@@ -77,6 +77,92 @@ Describe 'Fresh dedicated resource-group ownership' {
     foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name]) }
     Remove-Variable InfrastructureTestState -Scope Global -ErrorAction SilentlyContinue
   }
+  Context 'Interrupted infrastructure-only generation switch' {
+    BeforeEach {
+      Initialize-MaesterInfrastructureOwnership @parameters | Out-Null
+      $script:predecessorHash = (Get-FileHash -LiteralPath $receiptPath).Hash
+      $script:arm = $global:InfrastructureTestState
+      $arm.Group = @{ error = @{ code = 'ResourceGroupNotFound' } }
+      $arm.GetStatus = 404
+      $arm.Requests.Clear()
+      $script:switchParameters = $parameters.Clone()
+      $switchParameters.ResourceGroupName = 'rg-fresh'
+      $switchParameters.OperatorId = [guid]'33333333-3333-4333-8333-333333333333'
+      $switchParameters.SuccessorId = [guid]'44444444-4444-4444-8444-444444444444'
+      $switchParameters.ExpiresAt = [datetimeoffset]::UtcNow.AddMinutes(5)
+      Mock Assert-MaesterGenerationOperator -ModuleName Maester-InfrastructureOwnership {}
+    }
+
+    It 'previews, switches once and creates a distinct successor without changing predecessor bytes' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $preview.Status | Should -BeExactly 'ApprovalRequired'
+      "$receiptPath.generation" | Should -Not -Exist
+      (Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash).Status | Should -BeExactly 'Switched'
+      "$receiptPath.generation" | Should -Exist
+      $arm.Requests.Method | Should -Not -Contain 'PUT'
+      $arm.ReceiptPath = "$receiptPath.$($preview.GenerationId)"
+      $arm.ReceiptPath | Should -Not -Exist
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
+      Import-Module (Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Maester-InfrastructureOwnership.psm1')
+      (Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash).Status | Should -BeExactly 'AlreadySwitched'
+      (Initialize-MaesterInfrastructureOwnership @parameters).State | Should -BeExactly 'Created'
+      (Get-Content -LiteralPath $arm.ReceiptPath -Raw | ConvertFrom-Json).ownershipId | Should -BeExactly $switchParameters.SuccessorId.ToString()
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
+      { Register-MaesterExternalSetupStarted @parameters } | Should -Throw '*generation-aware setup journal*'
+    }
+
+    It 'rejects <case> without switching or submitting a cloud mutation' -ForEach @(
+      @{ case='expired approval'; expected='*expires within*' }
+      @{ case='different successor'; expected='*no longer matches*' }
+      @{ case='operator mismatch'; expected='*operator mismatch*' }
+      @{ case='ambiguous 404'; expected='*authoritatively absent*' }
+      @{ case='external setup journal'; expected='*separate generation reconciliation*' }
+      @{ case='altered source'; expected='*sources differ*' }
+    ) {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      switch ($case) {
+        'expired approval' {
+          $switchParameters.ExpiresAt = [datetimeoffset]::UtcNow.AddMinutes(-1)
+          # Preview itself must not issue an approval for an expired window.
+          $expected = '*expire within*'
+        }
+        'different successor' { $switchParameters.SuccessorId = [guid]::NewGuid() }
+        'operator mismatch' { Mock Assert-MaesterGenerationOperator -ModuleName Maester-InfrastructureOwnership { throw 'operator mismatch' } }
+        'ambiguous 404' { $arm.Group = @{ error = @{ code = 'OtherNotFound' } } }
+        'external setup journal' { Set-Content (Join-Path (Split-Path $receiptPath) 'maester-setup-ownership.json') '{}' }
+        'altered source' { Add-Content (Join-Path $root 'infra/main.bicep') '// changed' }
+      }
+      if ($case -ceq 'expired approval') {
+        { Invoke-MaesterInfrastructureGenerationSwitch @switchParameters } | Should -Throw $expected
+      } else {
+        { Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash } | Should -Throw $expected
+      }
+      "$receiptPath.generation" | Should -Not -Exist
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
+      $arm.Requests.Method | Should -Not -Contain 'PUT'
+    }
+
+    It 'blocks a competing journal writer and can retry after the lock is released' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $lockPath = Join-Path (Split-Path $receiptPath) 'maester-setup-ownership.json.lock'
+      $held = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      try {
+        { Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash } | Should -Throw '*external setup lifecycle lock*'
+        "$receiptPath.generation" | Should -Not -Exist
+      } finally { $held.Dispose() }
+      (Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash).Status | Should -BeExactly 'Switched'
+    }
+
+    It 'preserves a recoverable transition when publication fails before the pointer moves' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      Mock Write-MaesterInfrastructureJson -ModuleName Maester-InfrastructureOwnership { throw 'synthetic publish interruption' }
+      { Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash } | Should -Throw '*publish interruption*'
+      "$receiptPath.generation" | Should -Not -Exist
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
+      $arm.Requests.Method | Should -Not -Contain 'PUT'
+    }
+  }
+
   It 'observes ARM using only GET and keeps <scenario> blocked' -ForEach @(
     @{ scenario = 'same'; observation = 'ListedIdsMatch' }
     @{ scenario = 'extra'; observation = 'ResourceDrift' }

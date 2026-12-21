@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.2.0 - 2026-12-21
+
+- Add an explicit, approval-bound switch for an interrupted infrastructure-only generation. Preserve the predecessor receipt and require a new create proof for the successor.
+
 ## 4.1.1 - 2026-12-21
 
 - Add report-only observations for exact journaled Entra applications, service principals, and Azure DevOps repositories.
