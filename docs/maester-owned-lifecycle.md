@@ -23,6 +23,43 @@ Setup holds one local lifecycle lock before fresh target revalidation and throug
 
 New grants and federated credentials on an adopted parent have their own ownership. Deployment-owned external identities and objects must stay dedicated for their entire lifetime; do not repurpose, share or concurrently edit them. Configuration/dependency checks cover the reviewed fields (including web redirects, identifier URIs and sign-in audience), not every possible application property or downstream reference. They are not a guarantee that arbitrary later reuse will be discovered. Reusing an application, service connection, pipeline or repository does not make that parent deployment-owned. Shared changes requiring concurrency-safe restoration remain explicit unresolved records until a supported recovery flow exists. A later material update to an already recorded shared mutation/publication can require reconciliation; the journal does not silently rewrite earlier before/after history.
 
+### Azure DevOps shared mutation inventories
+
+The ownership journal accepts optional complete before and after inventories
+for `AdoServiceConnectionBinding` and `AdoPipelineAuthorization`. Use them
+only with an immutable binding containing `adoOrganizationUrl`,
+`organizationId`, and `adoProjectId` or `projectId`. Validate the exact
+organization, project, and endpoint ID or permission resource type and ID on
+the provider read. An inventory represents the entire response for that
+resource. If the read is filtered, partial, or indeterminate, stop before
+preparing a complete receipt.
+
+- Endpoint binding snapshots include `appId`, `scope`, `issuer`, `subject`,
+  the Boolean flags `isDraft`, `isReady`, and `isShared`, and the
+  `projectReferences` array. Each reference includes the exact `projectId`
+  and `projectNameSha256`, `nameSha256`, and `descriptionSha256` for the
+  provider fields `projectReference.name`, `name`, and `description`,
+  respectively. Hash the exact UTF-8 text as lowercase SHA256 hex, including
+  empty strings. Record provider null or absent text as explicit null. The
+  journal stores comparison digests for free text. Both snapshots must
+  include the target project reference, and the after snapshot must match
+  the expected application ID.
+- Permission snapshots include Boolean `allPipelinesAuthorized` and the
+  full `pipelinePermissions` array. Each row includes the positive
+  decimal string `pipelineId` and the Boolean `authorized`. Include
+  denied rows and preserve an explicitly empty inventory as an empty array.
+  Optional legacy `pipelineIds` must exactly match the authorized subset.
+
+Each inventory accepts up to 256 unique identities. Write pending intent
+with the complete planned after snapshot before any remote mutation. After
+an acknowledged mutation, pass the complete observed after snapshot
+explicitly to `Complete-MaesterOwnedOperation`. Array order does not affect
+the comparison. An absent, partial, or different observation leaves the
+receipt pending. Legacy receipts remain readable with their original
+evidence. These inventories support drift review. Automatic restoration
+remains disabled pending provider qualification of conditional writes and
+any required replay data.
+
 ## Owned repository publication updates
 
 Hooks 3.1.0 supports one narrow successor contract for a branch in a receipted,
