@@ -1,9 +1,17 @@
 Set-StrictMode -Version Latest
 
+enum AzdFoundryFailureDetail {
+    None
+    MaxOutputTokens
+}
+
 class AzdFoundryFailureException : System.InvalidOperationException {
-    AzdFoundryFailureException([string] $message, [string] $stage, [int] $statusCode) : base($message) {
+    AzdFoundryFailureException([string] $message, [string] $stage, [int] $statusCode, [AzdFoundryFailureDetail] $detail) : base($message) {
         $this.Data['AzdFoundryFailureStage'] = $stage
         if ($statusCode -ge 100) { $this.Data['AzdFoundryHttpStatus'] = $statusCode }
+        if ($detail -eq [AzdFoundryFailureDetail]::MaxOutputTokens) {
+            $this.Data['AzdFoundryFailureDetail'] = 'max_output_tokens'
+        }
     }
 }
 
@@ -137,9 +145,9 @@ function Test-AzdFoundryWireString {
 }
 
 function New-AzdFoundryFailure {
-    param([string] $Stage, [string] $Message, [int] $StatusCode)
+    param([string] $Stage, [string] $Message, [int] $StatusCode, [AzdFoundryFailureDetail] $Detail = [AzdFoundryFailureDetail]::None)
 
-    return [AzdFoundryFailureException]::new($Message, $Stage, $StatusCode)
+    return [AzdFoundryFailureException]::new($Message, $Stage, $StatusCode, $Detail)
 }
 
 function Get-AzdFoundryTransportFailureStage {
@@ -291,7 +299,7 @@ function Test-AzdFoundryAgentVersion {
         }
     }
     return [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.4'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.5'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -317,6 +325,47 @@ function Publish-AzdFoundryAgentVersion {
     return Test-AzdFoundryAgentVersion -ProjectEndpoint $endpoint -AgentName $AgentName -AgentVersion $created['version'] -Definition $Definition -AccessToken $AccessToken
 }
 
+function Test-AzdFoundryTokenLimit {
+    param([System.Collections.IDictionary] $Response, [string] $AgentName, [string] $AgentVersion)
+
+    $details = $Response['incomplete_details']
+    if (-not (Test-AzdFoundryWireString $Response['status'] 'incomplete') -or
+        $details -isnot [System.Collections.IDictionary] -or
+        -not (Test-AzdFoundryWireString $details['reason'] 'max_output_tokens')) {
+        return $false
+    }
+
+    $agent = $Response['agent_reference']
+    if ($null -ne $agent -and ($agent -isnot [System.Collections.IDictionary] -or
+        -not (Test-AzdFoundryWireString $agent['name'] $AgentName) -or
+        -not (Test-AzdFoundryWireString $agent['version'] $AgentVersion) -or
+        ($agent.Contains('type') -and -not (Test-AzdFoundryWireString $agent['type'] 'agent_reference')))) {
+        return $false
+    }
+
+    $tools = $Response['tools']
+    if (($null -ne $tools -and ($tools -isnot [array] -or $tools.Count -ne 0)) -or
+        $Response['output'] -isnot [array]) {
+        return $false
+    }
+
+    foreach ($item in $Response['output']) {
+        if ($item -isnot [System.Collections.IDictionary]) { return $false }
+        if (Test-AzdFoundryWireString $item['type'] 'reasoning') { continue }
+        if (-not (Test-AzdFoundryWireString $item['type'] 'message') -or
+            -not (Test-AzdFoundryWireString $item['role'] 'assistant') -or $item['content'] -isnot [array]) {
+            return $false
+        }
+        foreach ($part in $item['content']) {
+            if ($part -isnot [System.Collections.IDictionary] -or
+                -not (Test-AzdFoundryWireString $part['type'] 'output_text') -or $part['text'] -isnot [string]) {
+                return $false
+            }
+        }
+    }
+    return $true
+}
+
 function Invoke-AzdFoundryStatelessResponse {
     [CmdletBinding()]
     param(
@@ -334,7 +383,7 @@ function Invoke-AzdFoundryStatelessResponse {
     $endpoint = Resolve-AzdFoundryProjectEndpoint $ProjectEndpoint
     Assert-AzdFoundryDefinition $Definition
     $expected = [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.4'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.5'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -367,13 +416,18 @@ function Invoke-AzdFoundryStatelessResponse {
         if ($response -isnot [System.Collections.IDictionary]) {
             throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry returned an unexpected response shape.')
         }
-        if (-not (Test-AzdFoundryWireString $response['status'] 'completed') -or
-            $null -ne $response['error'] -or $null -ne $response['incomplete_details'] -or
+        $invalidEnvelope = $null -ne $response['error'] -or
             $response['store'] -isnot [bool] -or $response['store'] -ne $false -or
             ($null -ne $response['background'] -and ($response['background'] -isnot [bool] -or $response['background'])) -or
             ($null -ne $response['stream'] -and ($response['stream'] -isnot [bool] -or $response['stream'])) -or
-            $null -ne $response['conversation'] -or $null -ne $response['previous_response_id']) {
-            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response is incomplete, failed, stored or linked to conversation state; it cannot be used.')
+            $null -ne $response['conversation'] -or $null -ne $response['previous_response_id']
+        if ($invalidEnvelope -or -not (Test-AzdFoundryWireString $response['status'] 'completed') -or
+            $null -ne $response['incomplete_details']) {
+            $detail = [AzdFoundryFailureDetail]::None
+            if (-not $invalidEnvelope -and (Test-AzdFoundryTokenLimit -Response $response -AgentName $AgentName -AgentVersion $AgentVersion)) {
+                $detail = [AzdFoundryFailureDetail]::MaxOutputTokens
+            }
+            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Detail $detail -Message 'Foundry response is incomplete, failed, stored or linked to conversation state; it cannot be used.')
         }
         $serviceAgentVersion = $null
         $responseAgent = $response['agent_reference']
