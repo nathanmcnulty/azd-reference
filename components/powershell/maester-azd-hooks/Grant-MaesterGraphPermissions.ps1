@@ -46,6 +46,8 @@ if ($MaesterVersion -ceq '2.2.0') {
   Import-Module (Join-Path $PSScriptRoot 'Maester-SetupHelpers.psm1')
   $requestedProfile = if ($PSBoundParameters.ContainsKey('PermissionProfile')) { $PermissionProfile } else { $null }
   $PermissionProfile = Resolve-Maester22PermissionProfile $requestedProfile
+} elseif ($PermissionProfile -notin @('Minimal', 'Full', 'Extended')) {
+  throw 'Unsupported Maester permission profile. Choose Minimal, Full, or Extended.'
 }
 $manifestPath = Join-Path $PSScriptRoot 'Maester-GraphPermissions.json'
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable

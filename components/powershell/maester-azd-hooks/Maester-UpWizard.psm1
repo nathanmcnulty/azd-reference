@@ -451,10 +451,23 @@ function Invoke-MaesterUpWizard {
     [string]$ExpectedPermissionProfile
   )
 
+  if ($MaesterVersion -ceq '2.2.0' -and [string]::IsNullOrWhiteSpace($EnvironmentName)) {
+    throw 'Maester 2.2.0 requires an explicitly named azd environment.'
+  }
   $script:WizardEnvironmentName = $EnvironmentName
   $interactiveWizard = -not $UseSavedConfiguration -and (Test-InteractiveWizard)
   $envValues = Get-AzdEnvironmentValues -EnvironmentName $EnvironmentName
-  if ($EnvironmentName -and $envValues['AZURE_ENV_NAME'] -cne $EnvironmentName) {
+  if ($MaesterVersion -ceq '2.2.0') {
+    if ($envValues['AZURE_ENV_NAME'] -isnot [string] -or
+        -not [string]::Equals($envValues['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal)) {
+      throw 'Wizard environment differs from the explicitly selected azd environment.'
+    }
+    $permissionProfile = Resolve-Maester22PermissionProfile $envValues['PERMISSION_PROFILE']
+    if ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile') -and
+        -not [string]::Equals($permissionProfile, $ExpectedPermissionProfile, [StringComparison]::Ordinal)) {
+      throw 'Maester 2.2.0 permission profile changed before wizard configuration.'
+    }
+  } elseif ($EnvironmentName -and $envValues['AZURE_ENV_NAME'] -cne $EnvironmentName) {
     throw 'Wizard environment differs from the explicitly selected azd environment.'
   }
 
@@ -476,15 +489,11 @@ function Invoke-MaesterUpWizard {
   $includeAcrCurrent = ConvertTo-BoolOrNull (Get-AzdEnvironmentValue -Values $envValues -Name 'INCLUDE_ACR')
 
   $mailRecipientCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'MAIL_RECIPIENT'
-  $permissionProfileCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'PERMISSION_PROFILE'
-  if ($MaesterVersion -ceq '2.2.0') {
-    $permissionProfile = Resolve-Maester22PermissionProfile $permissionProfileCurrent
-    if ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile') -and
-        -not [string]::Equals($permissionProfile, $ExpectedPermissionProfile, [StringComparison]::Ordinal)) {
-      throw 'Maester 2.2.0 permission profile changed before wizard configuration.'
+  if ($MaesterVersion -ceq '2.3.0') {
+    if ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile')) {
+      throw 'An expected legacy permission profile requires Maester 2.2.0.'
     }
-  } elseif ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile')) {
-    throw 'An expected legacy permission profile requires Maester 2.2.0.'
+    $permissionProfileCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'PERMISSION_PROFILE'
   }
   $webAppSkuCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'WEB_APP_SKU'
   $securityGroupObjectIdCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'SECURITY_GROUP_OBJECT_ID'
@@ -556,7 +565,8 @@ function Invoke-MaesterUpWizard {
   if ($MaesterVersion -ceq '2.2.0') {
     $currentValues = Get-AzdEnvironmentValues -EnvironmentName $EnvironmentName
     $currentProfile = Resolve-Maester22PermissionProfile $currentValues['PERMISSION_PROFILE']
-    if (($EnvironmentName -and $currentValues['AZURE_ENV_NAME'] -cne $EnvironmentName) -or
+    if ($currentValues['AZURE_ENV_NAME'] -isnot [string] -or
+        -not [string]::Equals($currentValues['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal) -or
         -not [string]::Equals($currentProfile, $permissionProfile, [StringComparison]::Ordinal)) {
       throw 'Maester 2.2.0 permission profile or selected environment changed before wizard configuration.'
     }

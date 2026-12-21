@@ -197,6 +197,16 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
     }
   }
 
+  It 'retains the stock 2.3 profile allowlist even with an explicit role list' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterGrantTestState
+      { & $global:MaesterGrantTestPath -TenantId $state.Tenant -PrincipalObjectId $state.Principal `
+        -MaesterVersion '2.3.0' -PermissionProfile 'Unknown' -AppRoleValues 'Directory.Read.All' } |
+        Should -Throw '*Choose Minimal, Full, or Extended*'
+      $state.Requests.Count | Should -Be 0
+    }
+  }
+
   It 'preserves the original positional profile argument and managed-identity default' {
     InModuleScope Maester-SetupHelpers {
       $plan = & $global:MaesterGrantTestPath $global:MaesterGrantTestState.Tenant $global:MaesterGrantTestState.Principal 'Minimal'

@@ -112,9 +112,10 @@ function Invoke-MaesterPreProvision {
 
   $prepared = Resolve-MaesterInfrastructureContext -ProjectRoot $ProjectRoot -EnvironmentName $EnvironmentName `
     -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId -ResourceGroupName $target.resourceGroupName
-  if ($MaesterVersion -ceq '2.2.0' -and
-      -not [string]::Equals($prepared.values['PERMISSION_PROFILE'], $permissionOptions.ExpectedPermissionProfile, [StringComparison]::Ordinal)) {
-    throw 'Maester 2.2.0 permission profile changed before infrastructure ownership.'
+  $ownershipOptions = @{}
+  if ($MaesterVersion -ceq '2.2.0') {
+    Assert-Maester22PermissionProfile $prepared.values['PERMISSION_PROFILE'] $permissionOptions.ExpectedPermissionProfile
+    $ownershipOptions.ExpectedMaester22PermissionProfile = $permissionOptions.ExpectedPermissionProfile
   }
   if ($prepared.values['AZURE_LOCATION'] -ine $Location) { throw 'The wizard changed the selected deployment location.' }
   if ($BeforeOwnership) {
@@ -130,19 +131,12 @@ function Invoke-MaesterPreProvision {
     & $BeforeOwnership $selectedTarget 2>&1 | ForEach-Object {
       if ($_ -is [System.Management.Automation.ErrorRecord]) { throw $_ }
     }
-    if ($MaesterVersion -ceq '2.2.0') {
-      $current = Resolve-MaesterInfrastructureContext -ProjectRoot $ProjectRoot -EnvironmentName $EnvironmentName `
-        -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId -ResourceGroupName $target.resourceGroupName
-      if (-not [string]::Equals($current.values['PERMISSION_PROFILE'], $permissionOptions.ExpectedPermissionProfile, [StringComparison]::Ordinal)) {
-        throw 'Maester 2.2.0 permission profile changed before infrastructure ownership.'
-      }
-    }
   }
 
   # The initializer rereads the exact target before opening the receipt.
   $ownership = Initialize-MaesterInfrastructureOwnership -ProjectRoot $prepared.root -EnvironmentName $EnvironmentName `
     -SolutionName $SolutionName -SubscriptionId $SubscriptionId -TenantId $TenantId `
-    -ResourceGroupName $prepared.resourceGroupName -ExpectedLocation $Location -RequireExisting:$preserveAccess
+    -ResourceGroupName $prepared.resourceGroupName -ExpectedLocation $Location -RequireExisting:$preserveAccess @ownershipOptions
   Write-Host 'Maester selected-target prerequisites and infrastructure ownership preflight passed.'
   if ($PassThru) { return $ownership }
 }

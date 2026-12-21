@@ -8,7 +8,7 @@ consent, deployment, or existing-consumer adoption is implied by these sources.
 ## Explicit Maester 2.2.0 callers
 
 A consumer locked to Maester 2.2.0 passes `-MaesterVersion 2.2.0` to
-`Invoke-MaesterPreProvision` and to both invocations of
+`Invoke-MaesterPreProvision` or `Invoke-MaesterPreUp` and to both invocations of
 `Grant-MaesterGraphPermissions.ps1` for planning and apply. Pass the exact
 permission profile selected in the named azd environment to the grant command.
 A blank 2.2 profile selects `Extended`. Only literal `Minimal` and `Extended`
