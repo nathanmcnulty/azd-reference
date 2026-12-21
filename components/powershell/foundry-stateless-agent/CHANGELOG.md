@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- Add an explicit named-agent route option for a missing response `store` field while preserving the outgoing `store=false` request. Record the requested value and observed echo separately.
+- Enumerate actual JSON fields during response validation and saved-definition verification, including when a field is named `Keys`.
+- Refresh the setup receipt through exact-version readback after synchronizing the new immutable revision.
+
 ## 0.1.6
 
 - Add a fixed reason code to sanitized response-validation failures without changing the response acceptance rules.

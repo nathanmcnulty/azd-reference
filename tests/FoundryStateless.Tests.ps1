@@ -99,7 +99,7 @@ Describe 'Stateless Foundry boundaries' {
         $script:receipt.status = 'Verified'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         $script:receipt.status = 'verified'
-        $script:receipt.componentVersion = '0.1.5'
+        $script:receipt.componentVersion = '0.1.6'
         { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'facts' } | Should -Throw '*receipt does not match*'
         Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly
     }
@@ -195,6 +195,16 @@ Describe 'Foundry provenance and transport invariants' {
             finally { [Threading.Thread]::CurrentThread.CurrentCulture = $old }
         }
     }
+    It 'includes a shadowing Keys property in the exact canonical definition' {
+        InModuleScope Azd.FoundryStateless {
+            $value = '{"z":1,"Keys":["z"],"a":2}' | ConvertFrom-Json -AsHashtable
+            ConvertTo-AzdFoundryCanonicalJson $value | Should -BeExactly '{"Keys":["z"],"a":2,"z":1}'
+        }
+    }
+    It 'rejects an external schema reference next to a shadowing Keys property' {
+        $schema = '{"type":"object","properties":{"summary":{"Keys":[],"$ref":"https://fixture.invalid/schema"}},"additionalProperties":false}' | ConvertFrom-Json -AsHashtable
+        { New-AzdFoundryAgentDefinition -ModelDeployment model -Instructions 'review' -OutputSchema $schema } | Should -Throw '*local*'
+    }
     It 'disables HTTP redirects and bounds both headers and body reads' {
         $source = Get-Content (Join-Path $PSScriptRoot '../components/powershell/foundry-stateless-agent/Azd.FoundryStateless.psm1') -Raw
         $source | Should -Match 'AllowAutoRedirect = \$false'
@@ -209,6 +219,25 @@ Describe 'Foundry provenance and transport invariants' {
             $definition = New-AzdFoundryAgentDefinition -ModelDeployment 'model' -Instructions 'review' -OutputSchema @{type='object';additionalProperties=$false;properties=@{};required=@()}
             $remote = $definition | ConvertTo-Json -Depth 40 | ConvertFrom-Json -AsHashtable
             $remote['new_tool_binding'] = 'unexpected'
+            Mock Invoke-AzdFoundryHttp { @{name='agent';version='1';definition=$remote} }
+            { Test-AzdFoundryAgentVersion -ProjectEndpoint 'https://fixture.services.ai.azure.com/api/projects/review' -AgentName agent -AgentVersion 1 -Definition $definition -AccessToken (ConvertTo-SecureString synthetic -AsPlainText -Force) } | Should -Throw '*unreviewed*'
+        }
+    }
+    It 'rejects unreviewed saved agent behavior even with a shadowing Keys field' {
+        InModuleScope Azd.FoundryStateless {
+            $definition = New-AzdFoundryAgentDefinition -ModelDeployment model -Instructions review -OutputSchema @{type='object';additionalProperties=$false;properties=@{}}
+            $remote = $definition | ConvertTo-Json -Depth 30 | ConvertFrom-Json -AsHashtable
+            $remote['harness'] = @{ type = 'fixture' }
+            $remote['Keys'] = @()
+            Mock Invoke-AzdFoundryHttp { @{name='agent';version='1';definition=$remote} }
+            { Test-AzdFoundryAgentVersion -ProjectEndpoint 'https://fixture.services.ai.azure.com/api/projects/review' -AgentName agent -AgentVersion 1 -Definition $definition -AccessToken (ConvertTo-SecureString synthetic -AsPlainText -Force) } | Should -Throw '*unreviewed*'
+        }
+    }
+    It 'rejects a case-variant extra saved definition field' {
+        InModuleScope Azd.FoundryStateless {
+            $definition = New-AzdFoundryAgentDefinition -ModelDeployment model -Instructions review -OutputSchema @{type='object';additionalProperties=$false;properties=@{}}
+            $wire = $definition | ConvertTo-Json -Depth 30 -Compress
+            $remote = ConvertFrom-AzdFoundryJson -Json ($wire.Insert(1, '"Tools":["fixture"],')) -ProviderMetadata:$false
             Mock Invoke-AzdFoundryHttp { @{name='agent';version='1';definition=$remote} }
             { Test-AzdFoundryAgentVersion -ProjectEndpoint 'https://fixture.services.ai.azure.com/api/projects/review' -AgentName agent -AgentVersion 1 -Definition $definition -AccessToken (ConvertTo-SecureString synthetic -AsPlainText -Force) } | Should -Throw '*unreviewed*'
         }
@@ -237,6 +266,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
     public bool Disposed { get; private set; }
     public string VersionOverride { get; private set; }
     public string PathAndQuery { get; private set; }
+    public string RequestBody { get; private set; }
 
     public FoundryTestHandler(int status, string body, Exception fault) : this(status, body, fault, false) { }
 
@@ -260,6 +290,7 @@ public sealed class FoundryTestHandler : HttpMessageHandler
     {
         Calls++;
         PathAndQuery = request.RequestUri.PathAndQuery;
+        RequestBody = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
         if (request.Headers.TryGetValues("x-agent-version-override", out var versions))
             VersionOverride = versions.Single();
         if (fault != null)
@@ -323,6 +354,94 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $result.receipt.httpStatus | Should -Be 200
         $script:fixtureHandler.VersionOverride | Should -BeExactly '1'
         $script:fixtureHandler.PathAndQuery | Should -BeExactly '/api/projects/review/agents/fixture-agent/endpoint/protocols/openai/responses?api-version=v1'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
+    It 'records request and service store evidence separately on the opted-in direct route (<Echo>)' -ForEach @(
+        @{ Echo = $false }
+        @{ Echo = $true }
+    ) {
+        if (-not $Echo) { $script:fakeResponse.Remove('store') }
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress), $null)
+        $result = Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'synthetic fixture' -UseAgentEndpoint -AllowMissingStoreEcho
+        $result.result.status | Should -BeExactly 'ready'
+        $result.receipt.requestStore | Should -BeOfType [bool]
+        $result.receipt.requestStore | Should -BeFalse
+        $result.receipt.Contains('store') | Should -BeTrue
+        if ($Echo) {
+            $result.receipt.store | Should -BeOfType [bool]
+            $result.receipt.store | Should -BeFalse
+        }
+        else { ($null -eq $result.receipt.store) | Should -BeTrue }
+        $wire = $script:fixtureHandler.RequestBody | ConvertFrom-Json -AsHashtable
+        $wire.store | Should -BeOfType [bool]
+        $wire.store | Should -BeFalse
+        $wire.background | Should -BeFalse
+        $wire.stream | Should -BeFalse
+        $wire.tools.Count | Should -Be 0
+        $wire.tool_choice | Should -BeExactly 'none'
+        foreach ($key in 'conversation', 'previous_response_id', 'agent_reference') {
+            $wire.Contains($key) | Should -BeFalse
+        }
+        $script:fixtureHandler.PathAndQuery | Should -BeExactly '/api/projects/review/agents/fixture-agent/endpoint/protocols/openai/responses?api-version=v1'
+        $script:fixtureHandler.VersionOverride | Should -BeExactly '1'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
+    It 'requires an explicit store echo on the project route and blocks its compatibility opt-in before transport' {
+        $script:fakeResponse.Remove('store')
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress), $null)
+        $params = @{
+            ProjectEndpoint = $script:fakeEndpoint; AgentName = 'fixture-agent'; AgentVersion = '1'
+            Definition = $script:fakeDefinition; AccessToken = $script:fakeToken; VerificationReceipt = $script:fakeReceipt
+            InputText = 'synthetic fixture'
+        }
+        { Invoke-AzdFoundryStatelessResponse @params -AllowMissingStoreEcho } | Should -Throw '*requires -UseAgentEndpoint*'
+        $script:fixtureHandler.Calls | Should -Be 0
+        $failure = $null
+        try { Invoke-AzdFoundryStatelessResponse @params }
+        catch { $failure = $_.Exception }
+        $failure.Data['AzdFoundryValidationReason'] | Should -BeExactly 'StoreMissing'
+        $script:fixtureHandler.PathAndQuery | Should -BeExactly '/api/projects/review/openai/v1/responses'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
+    It 'rejects <Case> with the direct compatibility option enabled' -ForEach @(
+        @{ Case = 'explicit null'; Set = @{ store = $null }; Reason = 'StoreTypeInvalid' }
+        @{ Case = 'true'; Set = @{ store = $true }; Reason = 'StoreEnabled' }
+        @{ Case = 'a false-looking string'; Set = @{ store = 'false' }; Reason = 'StoreTypeInvalid' }
+        @{ Case = 'an array containing false'; Set = @{ store = @($false) }; Reason = 'StoreTypeInvalid' }
+        @{ Case = 'true with a shadowing Keys field'; Set = @{ Keys = @(); store = $true }; Reason = 'StoreEnabled' }
+        @{ Case = 'null with shadowing Keys and GetEnumerator fields'; Set = @{ Keys = 'unrelated'; GetEnumerator = 'unrelated'; store = $null }; Reason = 'StoreTypeInvalid' }
+        @{ Case = 'a case-variant key even with false'; Set = @{ Store = $false }; Reason = 'StoreMissing' }
+        @{ Case = 'case-variant explicit true'; Set = @{ STORE = $true }; Reason = 'StoreMissing' }
+        @{ Case = 'case-variant true with a shadowing Keys field'; Set = @{ Keys = @(); STORE = $true }; Reason = 'StoreMissing' }
+        @{ Case = 'a duplicate field'; Insert = '"store":false,"st\u006fre":true,'; Stage = 'response-decoding' }
+        @{ Case = 'background'; Set = @{ background = $true }; Reason = 'BackgroundInvalid' }
+        @{ Case = 'streaming'; Set = @{ stream = $true }; Reason = 'StreamInvalid' }
+        @{ Case = 'a linked conversation'; Set = @{ conversation = 'private-fixture-marker' }; Reason = 'ConversationLinked' }
+        @{ Case = 'a prior response'; Set = @{ previous_response_id = 'private-fixture-marker' }; Reason = 'PreviousResponseLinked' }
+        @{ Case = 'an incomplete response without an echo'; Set = @{ status = 'incomplete'; incomplete_details = @{ reason = 'max_output_tokens' } }; Reason = 'StatusNotCompleted' }
+        @{ Case = 'a tool call'; Set = @{ output = @(@{ type = 'function_call'; name = 'private-fixture-marker' }) }; Reason = 'OutputItemUnsupported' }
+        @{ Case = 'a mismatched version'; Set = @{ agent_reference = @{ name = 'fixture-agent'; version = '2' } }; Stage = 'version-selection' }
+    ) {
+        $script:fakeResponse.Remove('store')
+        if ($Set) {
+            foreach ($entry in $Set.GetEnumerator()) { $script:fakeResponse[$entry.Key] = $entry.Value }
+        }
+        $wire = $script:fakeResponse | ConvertTo-Json -Depth 10 -Compress
+        if ($Insert) { $wire = $wire.Insert(1, $Insert) }
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, $wire, $null)
+        $failure = $null
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint -AllowMissingStoreEcho
+        }
+        catch { $failure = $_.Exception }
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly ($Stage ?? 'response-validation')
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be 200
+        $failure.Data['AzdFoundryValidationReason'] | Should -Be $Reason
+        $failure.Data.Contains('AzdFoundryFailureDetail') | Should -BeFalse
+        ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token'
         $script:fixtureHandler.Calls | Should -Be 1
     }
 

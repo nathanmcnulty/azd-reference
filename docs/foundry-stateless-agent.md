@@ -1,6 +1,6 @@
 # Optional stateless Foundry prompt agent
 
-`foundry-stateless-agent@0.1.6` is a source-only pilot. It uses the existing
+`foundry-stateless-agent@0.1.7` is a source-only pilot. It uses the existing
 component manifest, immutable source revision, SHA-256 lock, synchronization and
 drift checks. It is not a new deployment framework or a signed component release.
 Exchange is the first planned consumer; a generic report-advisory consumer is the
@@ -80,7 +80,20 @@ responses, tool calls, refusals, unexpected output items and schema-invalid
 output. It handles reasoning items without mistaking the first output item for
 text. The client rejects invalid UTF-8 and duplicate JSON keys and requires
 scalar protocol fields.
+
+The default requires an explicit `store: false` in the response. Consumers of
+the named-agent route can set `-AllowMissingStoreEcho` together with
+`-UseAgentEndpoint` when their policy permits relying on Microsoft's documented
+`store=false` request semantics. In this mode the client still rejects a
+present `store` field unless its value is the Boolean `false`. The option
+leaves all other response checks in effect. Keep the default when a consumer
+requires an explicit response echo. The scope is Responses persistence.
+Review any separate service retention conditions for the deployment.
+
 The caller receives the parsed result separately from its metadata receipt.
+`requestStore` records the outgoing `false`. `store` records the observed
+Boolean `false` or is null if the opted-in route omitted the field. A null
+value supplies no receipt-level confirmation from the service.
 `agentVersion` records the requested version. `serviceAgentVersion` contains
 the matching version echoed by the service or null when no version was echoed.
 `httpStatus` records the observed HTTP status for a successful receipt.
@@ -142,6 +155,7 @@ automatic rollout to existing solutions.
 
 - [Foundry REST v1 agent and Responses contracts](https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/aiproject)
 - [Responses without storing](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/runtime-components#generate-a-response-without-storing)
+- [Foundry SDK named-agent Responses endpoint](https://learn.microsoft.com/en-us/python/api/azure-ai-projects/azure.ai.projects.aiprojectclient#azure-ai-projects-aiprojectclient-get-openai-client)
 - [Immutable agent versions](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/configure-agent)
 - [Foundry RBAC and consumer/author separation](https://learn.microsoft.com/en-us/azure/foundry/concepts/rbac-foundry)
 - [GPT-6 Luna catalog/version](https://ai.azure.com/catalog/models/gpt-6-luna)
