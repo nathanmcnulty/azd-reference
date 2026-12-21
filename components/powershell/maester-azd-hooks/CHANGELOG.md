@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Verify the recorded Azure DevOps branch and revision before deleting a pipeline definition.
+- Checkpoint DELETE intent and positive acknowledgement for the exact owned definition. Resume absence verification without repeating DELETE after acknowledgement, and retain unresolved intent when no acknowledgement was recorded.
+
 ## 1.0.1 - 2026-12-21
 
 - Maintenance backport for consumers on 1.0.0. Preserve adopted and legacy pipelines. Delete only a verified owned definition selected by its exact creation receipt.

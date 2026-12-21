@@ -31,21 +31,37 @@ The offline suite executes the actual preup, subscription, token and Exchange he
 ## Azure DevOps pipeline cleanup on the 1.x maintenance branch
 
 The setup caller records `AZDO_ORGANIZATION`, `AZDO_PROJECT`, `AZDO_PROJECT_ID`,
-`AZDO_PIPELINE_ID`, `AZDO_PIPELINE_REPOSITORY_ID` and
-`AZDO_PIPELINE_YAML_PATH`. Use exact project and repository GUIDs, a positive
-numeric definition ID and a leading slash on the case-sensitive YAML path.
-Write `AZDO_PIPELINE_CREATED=true` only after acknowledging and verifying the
-create response, or after verifying the full tuple against a retained true
-receipt. Write `false` for an adopted definition. A missing flag identifies
-legacy or unknown ownership. Store the ownership flag only after recording and
-verifying the other fields.
+`AZDO_PIPELINE_ID`, `AZDO_PIPELINE_REPOSITORY_ID`, `AZDO_PIPELINE_YAML_PATH`,
+`AZDO_PIPELINE_BRANCH` and `AZDO_PIPELINE_REVISION`. Use exact project and
+repository GUIDs, a positive numeric definition ID, a leading slash on the
+case-sensitive YAML path, the full case-sensitive `refs/heads/...` branch, and
+the positive decimal revision from the verified definition without leading zeros.
+Clear an old true marker before replacing any tuple fields. Write
+`AZDO_PIPELINE_CREATED=true` last, after acknowledging and verifying the create
+response, or after verifying the full tuple against a retained true receipt.
+Write `false` for an adopted definition. A missing flag identifies legacy or
+unknown ownership. An incomplete true receipt requires reconciliation.
 
 Predown preserves definitions with adopted or unknown ownership. For an owned
-definition it verifies the exact project and reads the definition by ID,
-compares the project, repository and YAML path, and deletes only that ID.
-An unsafe or inaccessible tuple stops cleanup before provider mutations. The
-last GET and DELETE are separate provider operations. Avoid concurrent edits
-during teardown and retain the creation receipt.
+definition it verifies the exact project and reads the definition by ID, compares
+the project, repository, YAML path, branch and revision, and deletes only that ID.
+An unsafe or inaccessible tuple stops cleanup before provider mutations. The last
+GET and DELETE are separate provider operations. Avoid concurrent edits during
+teardown and retain the creation receipt.
+
+From the selected azd project, the hook stores pipeline deletion evidence in
+`.azure/<environment>/maester-ado-pipeline-<id>.delete`. Its local lock excludes
+concurrent attempts in that environment. The checkpoint binds the original
+environment, subscription and exact definition tuple. Predown records intent
+before DELETE and records HTTP 200 or 204 acknowledgement before checking for
+absence or continuing other cleanup. Preserve the checkpoint across retries.
+After acknowledgement, a fresh exact GET returning 404 allows remaining cleanup
+to proceed without another DELETE. A remaining definition or provider error
+leaves the checkpoint intact and stops cleanup. An initial 404, or an
+interruption before acknowledgement was durably recorded, remains unresolved
+even if the definition appears absent. Reconcile against the exact provider
+operation before retrying. Do not clear the creation marker or fabricate a
+checkpoint to bypass this gate.
 
 The backport does not write repository or service connection pipeline
 permissions. If a deployment granted individual access to the owned

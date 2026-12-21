@@ -298,6 +298,9 @@ function Invoke-AdoRest {
   )
 
   $adoToken = az account get-access-token --subscription $SubscriptionId --resource '499b84ac-1321-427f-aa17-267ca6975798' --query accessToken -o tsv 2>$null
+  if ($ExactResponse -and ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($adoToken))) {
+    throw 'Could not obtain the Azure DevOps token for the exact pipeline request.'
+  }
   $adoHeaders = @{ Authorization = "Bearer $adoToken" }
 
   $invokeParams = @{
@@ -317,8 +320,11 @@ function Invoke-AdoRest {
 
   try {
     $result = Invoke-RestMethod @invokeParams -SkipHttpErrorCheck -StatusCodeVariable responseStatus
-    if ($ExactResponse -and (($Method -eq 'GET' -and $responseStatus -ne 200) -or
-        ($Method -eq 'DELETE' -and $responseStatus -notin @(200, 204)))) {
+    if ($ExactResponse) {
+      if (($Method -eq 'GET' -and ($responseStatus -eq 200 -or ($AllowNotFound -and $responseStatus -eq 404))) -or
+          ($Method -eq 'DELETE' -and $responseStatus -in @(200, 204))) {
+        return @{ StatusCode = $responseStatus; Value = $result }
+      }
       throw "Exact Azure DevOps pipeline request failed: $Method HTTP $responseStatus."
     }
     if ($responseStatus -eq 404 -and $AllowNotFound) {
@@ -341,7 +347,7 @@ function Invoke-AdoRest {
     return $result
   }
   catch {
-    if ($AllowNotFound -and $_.Exception.Message -match '404|Not Found') {
+    if (-not $ExactResponse -and $AllowNotFound -and $_.Exception.Message -match '404|Not Found') {
       return $null
     }
     throw
@@ -429,6 +435,38 @@ function Remove-TrackedBaseRoleAssignments {
   }
 }
 
+function Assert-MaesterPipelineCheckpointPath {
+  param([string]$Path)
+
+  for ($current = $Path; $current; $current = [IO.Path]::GetDirectoryName($current)) {
+    $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+      throw 'The Azure DevOps pipeline checkpoint path contains a link or reparse point.'
+    }
+  }
+}
+
+function Write-MaesterPipelineDeleteCheckpoint {
+  param([string]$Path, [string]$Content, [switch]$Replace)
+
+  $temporary = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
+  $stream = $null
+  try {
+    $stream = [IO.FileStream]::new($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough)
+    if (-not $IsWindows) { [IO.File]::SetUnixFileMode($temporary, [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite) }
+    $bytes = [Text.Encoding]::ASCII.GetBytes($Content)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush($true)
+    $stream.Dispose()
+    $stream = $null
+    [IO.File]::Move($temporary, $Path, [bool]$Replace)
+  }
+  finally {
+    if ($null -ne $stream) { $stream.Dispose() }
+    if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+  }
+}
+
 function Remove-MaesterOwnedAdoPipeline {
   param([hashtable]$Values, [string]$SubscriptionId)
 
@@ -439,43 +477,110 @@ function Remove-MaesterOwnedAdoPipeline {
     return
   }
 
+  $environmentName = Get-AzdEnvironmentValue -Values $Values -Name 'AZURE_ENV_NAME'
   $organization = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_ORGANIZATION'
   $project = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PROJECT'
   $projectId = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PROJECT_ID'
   $repositoryId = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PIPELINE_REPOSITORY_ID'
   $pipelineId = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PIPELINE_ID'
   $yamlPath = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PIPELINE_YAML_PATH'
+  $branch = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PIPELINE_BRANCH'
+  $revision = Get-AzdEnvironmentValue -Values $Values -Name 'AZDO_PIPELINE_REVISION'
+  $parsedSubscription = [guid]::Empty
   $parsedProject = [guid]::Empty
   $parsedRepository = [guid]::Empty
   $parsedPipeline = 0
-  if ($organization -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z' -or -not $project -or
+  $parsedRevision = 0
+  if ($environmentName -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z' -or
+      ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -cne $environmentName) -or
+      $organization -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z' -or -not $project -or
+      -not [guid]::TryParseExact($SubscriptionId, 'D', [ref]$parsedSubscription) -or $parsedSubscription -eq [guid]::Empty -or
       -not [guid]::TryParseExact($projectId, 'D', [ref]$parsedProject) -or $parsedProject -eq [guid]::Empty -or
       -not [guid]::TryParseExact($repositoryId, 'D', [ref]$parsedRepository) -or $parsedRepository -eq [guid]::Empty -or
       $pipelineId -cnotmatch '\A[1-9][0-9]{0,9}\z' -or -not [int]::TryParse($pipelineId, [ref]$parsedPipeline) -or
-      $yamlPath -cnotmatch '\A/[^/]' -or $yamlPath -match '[\x00-\x1f\x7f\\:?*<>|]|//|/$|(^|/)\.{1,2}(/|$)') {
+      $revision -cnotmatch '\A[1-9][0-9]{0,9}\z' -or -not [int]::TryParse($revision, [ref]$parsedRevision) -or
+      $yamlPath -cnotmatch '\A/[^/]' -or $yamlPath -match '[\x00-\x1f\x7f\\:?*<>|]|//|/$|(^|/)\.{1,2}(/|$)' -or
+      $branch -cnotmatch '\Arefs/heads/[^/]' -or $branch -match '[\x00-\x20\x7f~^:?*\[\\]|//|/$|\.\.|@\{|/\.|\.lock(?:/|$)|\.$') {
     throw 'The Azure DevOps pipeline creation receipt is incomplete or invalid. No pipeline deletion was attempted.'
+  }
+
+  $directory = Join-Path (Get-Location).ProviderPath ".azure/$environmentName"
+  $checkpoint = Join-Path $directory "maester-ado-pipeline-$pipelineId.delete"
+  $lockPath = "$checkpoint.lock"
+  Assert-MaesterPipelineCheckpointPath $checkpoint
+  Assert-MaesterPipelineCheckpointPath $lockPath
+  if (-not [IO.Directory]::Exists($directory)) {
+    throw 'The selected azd environment directory is missing. Cannot record pipeline deletion evidence.'
   }
 
   $organizationUri = "https://dev.azure.com/$organization"
   $projectPath = [uri]::EscapeDataString($project)
-  $projectResponse = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method GET -Uri "$organizationUri/_apis/projects/${projectPath}?api-version=7.1" -ExactResponse
-  if ($projectResponse.id -isnot [string] -or $projectResponse.id -ine $projectId) {
-    throw 'The Azure DevOps project no longer matches the pipeline creation receipt.'
-  }
-
   $definitionUri = "$organizationUri/$parsedProject/_apis/build/definitions/${parsedPipeline}?api-version=7.1"
-  $definition = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method GET -Uri $definitionUri -ExactResponse
-  $definitionYaml = $definition.process.yamlFilename
-  if ($definitionYaml -is [string] -and -not $definitionYaml.StartsWith('/')) { $definitionYaml = '/' + $definitionYaml }
-  if (($definition.id -isnot [int] -and $definition.id -isnot [long]) -or $definition.id -ne $parsedPipeline -or
-      $definition.project.id -isnot [string] -or $definition.project.id -ine $projectId -or
-      $definition.repository.id -isnot [string] -or $definition.repository.id -ine $repositoryId -or
-      $definitionYaml -isnot [string] -or $definitionYaml -cne $yamlPath) {
-    throw 'The Azure DevOps definition ID, project, repository, or YAML path no longer matches the pipeline creation receipt.'
-  }
+  $binding = ConvertTo-Json -Compress -InputObject @(
+    $environmentName, $parsedSubscription.ToString(), $definitionUri.ToLowerInvariant(),
+    $parsedRepository.ToString(), $yamlPath, $branch, $revision
+  )
+  $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($binding))).ToLowerInvariant()
+  $pending = "v1:${digest}:pending"
+  $acknowledged = @("v1:${digest}:acknowledged:200", "v1:${digest}:acknowledged:204")
 
-  Write-Host "Removing verified owned Azure DevOps pipeline definition $parsedPipeline and its associated builds..."
-  Invoke-AdoRest -SubscriptionId $SubscriptionId -Method DELETE -Uri $definitionUri -ExactResponse | Out-Null
+  # Hold one local lock across verification, intent persistence and the provider response.
+  $lock = [IO.FileStream]::new($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  try {
+    $state = $null
+    if (Test-Path -LiteralPath $checkpoint) {
+      $file = Get-Item -LiteralPath $checkpoint -Force
+      if ($file -isnot [IO.FileInfo] -or $file.Length -gt 128) {
+        throw 'The Azure DevOps pipeline deletion checkpoint is invalid.'
+      }
+      $state = [IO.File]::ReadAllText($checkpoint)
+      if ($state -ceq $pending) {
+        throw 'Pipeline DELETE was started without a durable acknowledgement. Reconcile the exact definition before retrying; an apparent absence is insufficient.'
+      }
+      if ($state -cnotin $acknowledged) {
+        throw 'The Azure DevOps pipeline deletion checkpoint does not match this creation receipt.'
+      }
+    }
+
+    $projectResponse = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method GET -Uri "$organizationUri/_apis/projects/${projectPath}?api-version=7.1" -ExactResponse
+    if ($projectResponse.Value.id -isnot [string] -or $projectResponse.Value.id -ine $projectId) {
+      throw 'The Azure DevOps project no longer matches the pipeline creation receipt.'
+    }
+
+    $definitionResponse = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method GET -Uri $definitionUri -ExactResponse -AllowNotFound:($null -ne $state)
+    if ($null -ne $state) {
+      if ($definitionResponse.StatusCode -ne 404) {
+        throw 'The previously deleted Azure DevOps pipeline is present. Reconcile it before continuing; no DELETE was repeated.'
+      }
+      Write-Host "Verified the previously acknowledged Azure DevOps pipeline deletion for definition $parsedPipeline."
+      return
+    }
+
+    $definition = $definitionResponse.Value
+    $definitionYaml = $definition.process.yamlFilename
+    if ($definitionYaml -is [string] -and -not $definitionYaml.StartsWith('/')) { $definitionYaml = '/' + $definitionYaml }
+    if (($definition.id -isnot [int] -and $definition.id -isnot [long]) -or $definition.id -ne $parsedPipeline -or
+        $definition.project.id -isnot [string] -or $definition.project.id -ine $projectId -or
+        $definition.repository.id -isnot [string] -or $definition.repository.id -ine $repositoryId -or
+        $definitionYaml -isnot [string] -or $definitionYaml -cne $yamlPath -or
+        $definition.repository.defaultBranch -isnot [string] -or $definition.repository.defaultBranch -cne $branch -or
+        ($definition.revision -isnot [int] -and $definition.revision -isnot [long]) -or $definition.revision -ne $parsedRevision) {
+      throw 'The Azure DevOps definition ID, project, repository, YAML path, branch, or revision no longer matches the pipeline creation receipt.'
+    }
+
+    Write-MaesterPipelineDeleteCheckpoint $checkpoint $pending
+    Write-Host "Removing verified owned Azure DevOps pipeline definition $parsedPipeline and its associated builds..."
+    $deletion = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method DELETE -Uri $definitionUri -ExactResponse
+    Write-MaesterPipelineDeleteCheckpoint $checkpoint "v1:${digest}:acknowledged:$($deletion.StatusCode)" -Replace
+
+    $verification = Invoke-AdoRest -SubscriptionId $SubscriptionId -Method GET -Uri $definitionUri -ExactResponse -AllowNotFound
+    if ($verification.StatusCode -ne 404) {
+      throw 'Azure DevOps acknowledged the pipeline DELETE but the definition is still present. Retry the absence check through predown.'
+    }
+  }
+  finally {
+    $lock.Dispose()
+  }
 }
 
 function Invoke-MaesterAzureDevOpsPreDownCleanup {
