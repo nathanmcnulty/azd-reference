@@ -14,12 +14,40 @@ param bundleBlob string = 'unconfigured.zip'
 param bundleSha256 string = ''
 @description('Required future ISO 8601 UTC start time when enabling the Automation schedule.')
 param automationScheduleStartTime string = '2030-01-01T00:00:00Z'
+@description('Optional ISO 8601 UTC expiry for the Automation schedule. Omit to retain the provider default.')
+param automationScheduleExpiryTime string?
+@description('Solution-owned names; changing names does not remove or pause retained resources.')
+@minLength(1)
+@maxLength(63)
+param automationRunbookName string = 'Invoke-SecurityReview'
+@minLength(1)
+@maxLength(63)
+param automationRuntimeName string = 'SecurityPowerShell76'
+@minLength(1)
+@maxLength(63)
+param automationScheduleName string = 'SecurityReviewSixHourly'
+@description('Hourly interval for Automation and Logic App modes; Function uses the separate NCRONTAB schedule.')
+@minValue(1)
+@maxValue(24)
+param scheduleIntervalHours int = 6
+@description('Additional non-secret runbook parameters. StorageAccount, BundleBlob and BundleSha256 are reserved; this component supplies them.')
+param workerJobParameters object = {}
+@description('Additional non-secret Function worker settings. Platform settings and host-owned storage, scheduler and diagnostics keys are reserved.')
+param workerAppSettings object = {}
+@description('Set Blob version history on evidence storage. Omit to retain the baseline configuration.')
+param blobVersioningEnabled bool?
+@description('Solution-owned description; the wrapper must publish and verify its reviewed runbook before enabling.')
+param automationRunbookDescription string = 'Processes approved immutable evidence bundle. Upload and publish source before running.'
 param tags object = {}
 @description('Optional explicitly selected source publisher object ID; receives write access only to the package container.')
 param sourcePublisherPrincipalId string = ''
 @allowed(['User', 'ServicePrincipal', 'Group'])
 param sourcePublisherPrincipalType string = 'User'
 
+var customJobParameters = toObject(filter(items(workerJobParameters), item => !contains(['storageaccount', 'bundleblob', 'bundlesha256'], toLower(item.key))), item => item.key, item => string(item.value))
+var reservedAppSettingPrefixes = ['azurewebjobs', 'azurefunctionswebhost', 'azurefunctionsjobhost', 'azure_functions_', 'functions_', 'website_', 'managedidentity', 'identity_', 'msi_', 'applicationinsights_', 'appinsights_']
+var reservedAppSettingNames = ['security_storage_account', 'security_schedule']
+var customAppSettings = filter(items(workerAppSettings), item => !contains(reservedAppSettingNames, toLower(item.key)) && empty(filter(reservedAppSettingPrefixes, prefix => startsWith(toLower(item.key), prefix))))
 var hosted = computeMode != 'none'
 var useFunction = computeMode == 'function'
 var useAutomation = computeMode == 'automation' || computeMode == 'logic-app'
@@ -48,7 +76,11 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = if (hosted) {
 resource blobs 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = if (hosted) {
   parent: storage
   name: 'default'
-  properties: { deleteRetentionPolicy: { enabled: true, days: 7 } }
+  properties: union({
+    deleteRetentionPolicy: { enabled: true, days: 7 }
+  }, blobVersioningEnabled == null ? {} : {
+    isVersioningEnabled: blobVersioningEnabled
+  })
 }
 resource containers 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = [for name in ['evidence', 'reports', 'packages']: if (hosted) {
   parent: blobs
@@ -128,14 +160,14 @@ resource function 'Microsoft.Web/sites@2024-04-01' = if (useFunction) {
     siteConfig: {
       minTlsVersion: '1.2'
       ftpsState: 'Disabled'
-      appSettings: [
+      appSettings: concat([
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: diagnostics!.properties.ConnectionString }
         { name: 'AzureWebJobsStorage__accountName', value: functionStorage.name }
         { name: 'AzureWebJobsStorage__credential', value: 'managedidentity' }
         { name: 'SECURITY_STORAGE_ACCOUNT', value: storage.name }
         { name: 'SECURITY_SCHEDULE', value: schedule }
         { name: 'AzureWebJobs.SecurityReview.Disabled', value: string(!effectiveScheduleEnabled) }
-      ]
+      ], map(customAppSettings, item => { name: item.key, value: string(item.value) }))
     }
     functionAppConfig: {
       runtime: { name: 'powershell', version: '7.6' }
@@ -169,18 +201,18 @@ resource automation 'Microsoft.Automation/automationAccounts@2024-10-23' = if (u
 }
 resource runtime 'Microsoft.Automation/automationAccounts/runtimeEnvironments@2024-10-23' = if (useAutomation) {
   parent: automation
-  name: 'SecurityPowerShell76'
+  name: automationRuntimeName
   location: location
   properties: { runtime: { language: 'PowerShell', version: '7.6' } }
 }
 resource runbook 'Microsoft.Automation/automationAccounts/runbooks@2024-10-23' = if (useAutomation) {
   parent: automation
-  name: 'Invoke-SecurityReview'
+  name: automationRunbookName
   location: location
   properties: {
     runbookType: 'PowerShell'
     runtimeEnvironment: runtime.name
-    description: 'Processes approved immutable evidence bundle. Upload and publish source before running.'
+    description: automationRunbookDescription
     logProgress: false
     logVerbose: false
     draft: {}
@@ -224,14 +256,16 @@ resource automationReportWriter 'Microsoft.Authorization/roleAssignments@2022-04
 }
 resource automationSchedule 'Microsoft.Automation/automationAccounts/schedules@2024-10-23' = if (computeMode == 'automation' && effectiveScheduleEnabled) {
   parent: automation
-  name: 'SecurityReviewSixHourly'
-  properties: {
+  name: automationScheduleName
+  properties: union({
     frequency: 'Hour'
-    interval: 6
+    interval: scheduleIntervalHours
     startTime: automationScheduleStartTime
     timeZone: 'Etc/UTC'
     description: 'Set a future start time and approved package hash before enabling.'
-  }
+  }, automationScheduleExpiryTime == null ? {} : {
+    expiryTime: automationScheduleExpiryTime
+  })
 }
 resource jobSchedule 'Microsoft.Automation/automationAccounts/jobSchedules@2024-10-23' = if (computeMode == 'automation' && effectiveScheduleEnabled) {
   parent: automation
@@ -239,7 +273,7 @@ resource jobSchedule 'Microsoft.Automation/automationAccounts/jobSchedules@2024-
   properties: {
     runbook: { name: runbook.name }
     schedule: { name: automationSchedule.name }
-    parameters: { StorageAccount: storage.name, BundleBlob: bundleBlob, BundleSha256: bundleSha256 }
+    parameters: union(customJobParameters, { StorageAccount: storage.name, BundleBlob: bundleBlob, BundleSha256: bundleSha256 })
   }
 }
 resource workflow 'Microsoft.Logic/workflows@2019-05-01' = if (computeMode == 'logic-app') {
@@ -254,7 +288,7 @@ resource workflow 'Microsoft.Logic/workflows@2019-05-01' = if (computeMode == 'l
       contentVersion: '1.0.0.0'
       parameters: {}
       triggers: {
-        Every_six_hours: { type: 'Recurrence', recurrence: { frequency: 'Hour', interval: 6 } }
+        Every_six_hours: { type: 'Recurrence', recurrence: { frequency: 'Hour', interval: scheduleIntervalHours } }
       }
       actions: {
         Start_review: {
@@ -266,7 +300,7 @@ resource workflow 'Microsoft.Logic/workflows@2019-05-01' = if (computeMode == 'l
             body: {
               properties: {
                 runbook: { name: runbook.name }
-                parameters: { StorageAccount: storage.name, BundleBlob: bundleBlob, BundleSha256: bundleSha256 }
+                parameters: union(customJobParameters, { StorageAccount: storage.name, BundleBlob: bundleBlob, BundleSha256: bundleSha256 })
               }
             }
           }
@@ -296,7 +330,14 @@ output principalId string = useFunction ? function!.identity.principalId : (useA
 output solution string = solutionName
 output scheduledProcessingEnabled bool = effectiveScheduleEnabled && hosted
 
+output runtimeName string = useAutomation ? runtime.name : ''
+@description('Selected Automation schedule name. A name alone does not prove that the schedule exists or is enabled.')
+output scheduleName string = computeMode == 'automation' ? automationScheduleName : ''
+output automationScheduleId string = computeMode == 'automation' && effectiveScheduleEnabled ? automationSchedule.id : ''
+output runtimeEnvironmentId string = useAutomation ? runtime.id : ''
+output runbookId string = useAutomation ? runbook.id : ''
 output automationAccountId string = useAutomation ? automation.id : ''
 output storageAccountId string = hosted ? storage.id : ''
+output blobEndpoint string = hosted ? storage!.properties.primaryEndpoints.blob : ''
 output functionAppId string = useFunction ? function.id : ''
 output workflowId string = computeMode == 'logic-app' ? workflow.id : ''
