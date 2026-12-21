@@ -231,12 +231,18 @@ public sealed class FoundryTestHandler : HttpMessageHandler
     private readonly string body;
     private readonly Exception fault;
     private readonly bool failContentDisposal;
+    private readonly byte[] wireBytes;
     public int Calls { get; private set; }
     public bool Disposed { get; private set; }
     public string VersionOverride { get; private set; }
     public string PathAndQuery { get; private set; }
 
     public FoundryTestHandler(int status, string body, Exception fault) : this(status, body, fault, false) { }
+
+    public FoundryTestHandler(int status, byte[] wireBytes) : this(status, null, null, false)
+    {
+        this.wireBytes = wireBytes;
+    }
 
     public FoundryTestHandler(int status, string body, Exception fault, bool failContentDisposal)
     {
@@ -254,9 +260,9 @@ public sealed class FoundryTestHandler : HttpMessageHandler
             VersionOverride = versions.Single();
         if (fault != null)
             return Task.FromException<HttpResponseMessage>(fault);
-        return Task.FromResult(new HttpResponseMessage(status) {
-            Content = failContentDisposal ? new FaultyContent(body) : new StringContent(body)
-        });
+        HttpContent content = wireBytes != null ? new ByteArrayContent(wireBytes) :
+            failContentDisposal ? new FaultyContent(body) : new StringContent(body);
+        return Task.FromResult(new HttpResponseMessage(status) { Content = content });
     }
 
     protected override void Dispose(bool disposing)
@@ -425,6 +431,23 @@ public sealed class FoundryTestHandler : HttpMessageHandler
         $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
         $failure.ToString() | Should -Not -Match 'private-fixture-marker'
         $script:fixtureHandler.Disposed | Should -BeTrue
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
+    It 'rejects invalid UTF-8 without exposing the response body' {
+        $wire = ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress).Insert(1, '"metadata":{"source":"x-private-fixture-marker"},')
+        $wireBytes = [Text.Encoding]::UTF8.GetBytes($wire)
+        $wireBytes[$wire.IndexOf('x-private-fixture-marker', [StringComparison]::Ordinal)] = 0xff
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, $wireBytes)
+        $failure = $null
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'synthetic fixture' -UseAgentEndpoint
+        }
+        catch { $failure = $_.Exception }
+        $failure | Should -Not -BeNullOrEmpty
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly 'response-decoding'
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be 200
+        $failure.ToString() | Should -Not -Match 'private-fixture-marker'
         $script:fixtureHandler.Calls | Should -Be 1
     }
 }

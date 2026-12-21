@@ -78,7 +78,8 @@ and no conversation or previous-response ID. Each invocation sends one
 synchronous POST. The module rejects incomplete/failed/stored/linked
 responses, tool calls, refusals, unexpected output items and schema-invalid
 output. It handles reasoning items without mistaking the first output item for
-text. Provider JSON rejects duplicate keys and requires scalar protocol fields.
+text. The client rejects invalid UTF-8 and duplicate JSON keys and requires
+scalar protocol fields.
 The caller receives the parsed result separately from its metadata receipt.
 `agentVersion` records the requested version. `serviceAgentVersion` contains
 the matching version echoed by the service or null when no version was echoed.

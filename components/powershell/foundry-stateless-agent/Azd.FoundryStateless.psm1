@@ -223,7 +223,8 @@ function Invoke-AzdFoundryHttp {
             throw
         }
         try {
-            $decoded = ConvertFrom-AzdFoundryJson -Json ([Text.Encoding]::UTF8.GetString($memory.ToArray())) -ProviderMetadata
+            $encoding = [Text.UTF8Encoding]::new($false, $true)
+            $decoded = ConvertFrom-AzdFoundryJson -Json ($encoding.GetString($memory.ToArray())) -ProviderMetadata
         }
         catch {
             throw (New-AzdFoundryFailure -Stage 'response-decoding' -StatusCode $code -Message 'Foundry returned invalid or excessively nested JSON.')
