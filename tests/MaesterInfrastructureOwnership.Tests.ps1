@@ -99,6 +99,9 @@ Describe 'Fresh dedicated resource-group ownership' {
       "$receiptPath.generation" | Should -Not -Exist
       (Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash).Status | Should -BeExactly 'Switched'
       "$receiptPath.generation" | Should -Exist
+      $checkpoint = Get-Content -LiteralPath "$receiptPath.generation" -Raw | ConvertFrom-Json -DateKind String
+      $checkpoint.operatorId | Should -BeExactly $switchParameters.OperatorId.ToString()
+      $checkpoint.expiresUtc | Should -BeExactly $switchParameters.ExpiresAt.ToUniversalTime().ToString('o')
       $arm.Requests.Method | Should -Not -Contain 'PUT'
       $arm.ReceiptPath = "$receiptPath.$($preview.GenerationId)"
       $arm.ReceiptPath | Should -Not -Exist
@@ -151,6 +154,21 @@ Describe 'Fresh dedicated resource-group ownership' {
         "$receiptPath.generation" | Should -Not -Exist
       } finally { $held.Dispose() }
       (Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash).Status | Should -BeExactly 'Switched'
+    }
+
+    It 'rejects a late external journal or competing writer before creating the successor' {
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters
+      $null = Invoke-MaesterInfrastructureGenerationSwitch @switchParameters -ApprovedPlanHash $preview.PlanHash
+      $arm.Requests.Clear()
+      $journalPath = Join-Path (Split-Path $receiptPath) 'maester-setup-ownership.json'
+      $held = [IO.File]::Open("$journalPath.lock", [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      try { { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*external setup lifecycle lock*' }
+      finally { $held.Dispose() }
+      Set-Content -LiteralPath $journalPath -Value '{}'
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*separate generation reconciliation*'
+      $arm.Requests.Count | Should -Be 0
+      "$receiptPath.$($preview.GenerationId)" | Should -Not -Exist
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $predecessorHash
     }
 
     It 'preserves a recoverable transition when publication fails before the pointer moves' {
