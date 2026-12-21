@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Build the worker with the exact Maester 2.2.0 or 2.3.0 package and matching approved template. Keep 2.2.0 as the default and reject unsupported versions or mismatched hash overrides.
+
 ## 0.2.0
 
 - Qualify the checksum-pinned Maester 2.3.0 report in a separate inert data envelope with digest-bound executable content.

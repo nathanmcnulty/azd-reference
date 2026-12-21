@@ -1,0 +1,80 @@
+name: Validate Caddy worker builds
+
+on:
+  pull_request:
+    paths:
+      - components/viewer/maester-caddy-viewer/**
+      - .github/workflows/caddy-worker-build.yml
+
+permissions:
+  contents: read
+
+jobs:
+  caddy-worker-build:
+    name: Build and verify paired Caddy workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify supported images and reject incorrect pairings
+        shell: bash
+        working-directory: components/viewer/maester-caddy-viewer
+        run: |
+          set -euo pipefail
+          build=(docker buildx build --platform linux/amd64 --target worker --progress plain --load -f viewer/Dockerfile)
+          maester220_package=8c8a9757771177bd89785262e6b38385cf5e5c19bb799e4399e77f6439ad699c
+          maester220_template=a7b8dae3d5932c3096fa98709aaab9e9c1ebbfb83b5519e524b734ec751e3416
+          maester230_package=95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0
+          maester230_template=274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f
+          template=/opt/maester-viewer/assets/ReportTemplate.html
+          scratch=$(mktemp -d)
+          cleanup() {
+            docker image rm maester-reference-test:default maester-reference-test:230 maester-reference-test:rejected >/dev/null 2>&1 || true
+            rm -r -- "$scratch"
+          }
+          trap cleanup EXIT
+
+          verify_template() {
+            local image=$1 expected=$2 observed
+            observed=$(docker run --rm --network none --entrypoint sha256sum "$image" "$template")
+            if [[ "$observed" != "$expected  $template" ]]; then
+              printf 'Unexpected extracted template for %s: %s\n' "$image" "$observed" >&2
+              return 1
+            fi
+            printf '%s %s\n' "$image" "$observed"
+          }
+
+          "${build[@]}" --tag maester-reference-test:default .
+          verify_template maester-reference-test:default "$maester220_template"
+          "${build[@]}" --tag maester-reference-test:230 \
+            --build-arg MAESTER_VERSION=2.3.0 \
+            --build-arg "MAESTER_SHA256=$maester230_package" \
+            --build-arg "MAESTER_TEMPLATE_SHA256=$maester230_template" .
+          verify_template maester-reference-test:230 "$maester230_template"
+
+          verify_rejected() {
+            local message=$1
+            shift
+            if "${build[@]}" --tag maester-reference-test:rejected "$@" . > "$scratch/negative-build.log" 2>&1; then
+              cat "$scratch/negative-build.log"
+              printf 'Unexpectedly built a rejected pairing.\n' >&2
+              return 1
+            fi
+            # Require output from the running step, never an echo literal in the Dockerfile trace.
+            if ! sed -nE 's/^#[0-9]+ [0-9]+([.][0-9]+)? (.*)$/\2/p' "$scratch/negative-build.log" |
+              grep -Fx "$message" >/dev/null; then
+              cat "$scratch/negative-build.log"
+              printf 'The build did not reach the expected pairing guard.\n' >&2
+              return 1
+            fi
+            printf 'Verified build rejection: %s\n' "$message"
+          }
+
+          verify_rejected 'Unsupported Maester viewer template version.' --build-arg MAESTER_VERSION=unsupported
+          verify_rejected 'Maester package hash does not match the selected version.' \
+            --build-arg MAESTER_VERSION=2.3.0 --build-arg "MAESTER_SHA256=$maester220_package"
+          verify_rejected 'Maester template hash does not match the selected version.' \
+            --build-arg MAESTER_VERSION=2.2.0 --build-arg "MAESTER_TEMPLATE_SHA256=$maester230_template"

@@ -48,10 +48,30 @@ identifies the derived module and its pinned package, template, and executable
 script inputs. The original prototype ledger remains the record of the
 reviewed 0.1.0 files.
 
-The image recipe still selects 2.2.0 by default and bundles one template. A
-2.3.0 producer and reader require matching qualified assets and evidence
-for retained-snapshot continuity and rollback. Signed image digest, SBOM, and
-native qualification remain separate gates.
+The 0.2.1 image recipe still selects 2.2.0 by default and bundles one template.
+From the component source directory (or its exact synchronized vendor directory),
+build a worker for a Maester 2.3.0 producer with:
+
+```sh
+docker buildx build --platform linux/amd64 --target worker \
+  --build-arg MAESTER_VERSION=2.3.0 -f viewer/Dockerfile .
+```
+
+The recipe checks the package SHA-256 before extraction and the template SHA-256
+before copying it into the worker. The content-policy source ledger records both
+2.3.0 hashes. If the caller passes explicit `MAESTER_SHA256` or
+`MAESTER_TEMPLATE_SHA256` arguments, each must match the selected version. Build
+the `caddy` target from the same recipe with the same selection. For 2.2.0,
+omit the version argument or set it explicitly to `2.2.0`.
+
+To qualify the built worker, verify its installed template digest and use the
+matching package writer to generate a synthetic report. Compare publisher and
+worker projection bytes, verify deterministic re-projection and reject modified
+templates, mismatched versions and altered report envelopes. In a browser,
+verify the expected report views render and that projected data creates no
+active outbound links or image requests. Retained-snapshot continuity and
+rollback need separate evidence whenever the installed template changes. Signed
+image digest, SBOM, and native qualification remain separate gates.
 
 The runner, setup hooks, deployment wiring, feature flags, and owned cleanup
 stay host-owned. For source qualification, synchronize from an exact full
