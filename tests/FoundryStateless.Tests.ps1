@@ -32,6 +32,28 @@ Describe 'Stateless Foundry boundaries' {
             -not $request.Contains('conversation') -and -not $request.Contains('previous_response_id')
         }
     }
+    It 'sends one direct agent endpoint request with the verified version override' {
+        $result = Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'sanitized facts' -MaxOutputTokens 256 -UseAgentEndpoint
+        $result.result.summary | Should -BeExactly 'review required'
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly -ParameterFilter { $Method -eq 'POST' }
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly -ParameterFilter {
+            if ($Method -ne 'POST') { return $false }
+            $request = $BodyJson | ConvertFrom-Json -AsHashtable
+            $Uri -ceq 'https://fixture.services.ai.azure.com/api/projects/review/agents/test-review/endpoint/protocols/openai/responses?api-version=v1' -and
+            $AgentVersionOverride -ceq '7' -and $request.store -eq $false -and $request.background -eq $false -and
+            $request.stream -eq $false -and $request.tools.Count -eq 0 -and $request.tool_choice -ceq 'none' -and
+            $request.parallel_tool_calls -eq $false -and $request.max_output_tokens -eq 256 -and
+            -not $request.Contains('agent_reference') -and -not $request.Contains('conversation') -and -not $request.Contains('previous_response_id')
+        }
+    }
+    It 'surfaces a direct endpoint denial after one request' {
+        Mock -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp {
+            throw 'Foundry HTTP 403 (authentication-or-authorization). No automatic retry was performed.'
+        } -ParameterFilter { $Method -eq 'POST' }
+        { Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:endpoint -AgentName 'test-review' -AgentVersion '7' -Definition $script:definition -AccessToken $script:token -VerificationReceipt $script:receipt -InputText 'sanitized facts' -UseAgentEndpoint } |
+            Should -Throw '*HTTP 403*'
+        Should -Invoke -ModuleName Azd.FoundryStateless Invoke-AzdFoundryHttp -Times 1 -Exactly -ParameterFilter { $Method -eq 'POST' }
+    }
     It 'rejects decorated, non-Azure and ambiguous endpoints before transport: <Endpoint>' -ForEach @(
         @{ Endpoint = 'http://fixture.services.ai.azure.com/api/projects/review' }
         @{ Endpoint = 'https://fixture.services.ai.azure.com.evil.example/api/projects/review' }

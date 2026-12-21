@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- Add an explicit agent-scoped Responses option that sends the verified agent version in the Azure version override header.
+- Refresh the setup receipt through exact-version readback after synchronizing the new immutable revision.
+
 ## 0.1.3
 
 - Create the Foundry project after the model deployment to avoid concurrent writes on the same account.

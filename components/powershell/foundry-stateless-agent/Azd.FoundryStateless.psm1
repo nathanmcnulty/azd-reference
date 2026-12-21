@@ -100,7 +100,8 @@ function Invoke-AzdFoundryHttp {
         [Parameter(Mandatory)][ValidateSet('GET', 'POST')][string] $Method,
         [Parameter(Mandatory)][uri] $Uri,
         [Parameter(Mandatory)][securestring] $AccessToken,
-        [string] $BodyJson
+        [string] $BodyJson,
+        [ValidatePattern('^[1-9][0-9]{0,15}\z')][string] $AgentVersionOverride
     )
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
@@ -117,6 +118,9 @@ function Invoke-AzdFoundryHttp {
         $tokenText = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
         $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $tokenText)
         $tokenText = $null
+        if ($PSBoundParameters.ContainsKey('AgentVersionOverride')) {
+            $request.Headers.Add('x-agent-version-override', $AgentVersionOverride)
+        }
         if ($Method -eq 'POST') { $request.Content = [Net.Http.StringContent]::new($BodyJson, [Text.Encoding]::UTF8, 'application/json') }
         $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
         $code = [int] $response.StatusCode
@@ -184,7 +188,7 @@ function Test-AzdFoundryAgentVersion {
         }
     }
     return [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.3'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.4'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -219,13 +223,14 @@ function Invoke-AzdFoundryStatelessResponse {
         [Parameter(Mandatory)][securestring] $AccessToken,
         [Parameter(Mandatory)][System.Collections.IDictionary] $VerificationReceipt,
         [Parameter(Mandatory)][ValidateLength(1, 65536)][string] $InputText,
-        [ValidateRange(256, 8192)][int] $MaxOutputTokens = 2048
+        [ValidateRange(256, 8192)][int] $MaxOutputTokens = 2048,
+        [switch] $UseAgentEndpoint
     )
     if ([Text.Encoding]::UTF8.GetByteCount($InputText) -gt 65536) { throw 'Input exceeds 65536 UTF-8 bytes.' }
     $endpoint = Resolve-AzdFoundryProjectEndpoint $ProjectEndpoint
     Assert-AzdFoundryDefinition $Definition
     $expected = [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.3'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.4'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -238,11 +243,20 @@ function Invoke-AzdFoundryStatelessResponse {
     # Saved agent versions are immutable. Reuse the protected setup receipt without granting runtime definition-read authority.
     $receipt = $expected
     $body = [ordered]@{
-        agent_reference = @{ type = 'agent_reference'; name = $AgentName; version = $AgentVersion }
         input = $InputText; store = $false; stream = $false; background = $false
         tools = @(); tool_choice = 'none'; parallel_tool_calls = $false; max_output_tokens = $MaxOutputTokens
-    } | ConvertTo-Json -Depth 40 -Compress
-    $response = Invoke-AzdFoundryHttp -Method POST -Uri "$($receipt.projectEndpoint)/openai/v1/responses" -AccessToken $AccessToken -BodyJson $body
+    }
+    $request = @{ Method = 'POST'; AccessToken = $AccessToken }
+    if ($UseAgentEndpoint) {
+        $request.Uri = "$endpoint/agents/$AgentName/endpoint/protocols/openai/responses?api-version=v1"
+        $request.AgentVersionOverride = $AgentVersion
+    }
+    else {
+        $request.Uri = "$endpoint/openai/v1/responses"
+        $body.agent_reference = @{ type = 'agent_reference'; name = $AgentName; version = $AgentVersion }
+    }
+    $request.BodyJson = ConvertTo-Json -InputObject $body -Depth 40 -Compress
+    $response = Invoke-AzdFoundryHttp @request
     if ($response['status'] -cne 'completed' -or $response['error'] -or $response['incomplete_details'] -or
         $response['store'] -isnot [bool] -or $response['store'] -ne $false -or $response['background'] -or $response['conversation'] -or $response['previous_response_id']) {
         throw 'Foundry response is incomplete, failed, stored or linked to conversation state; it cannot be used.'
