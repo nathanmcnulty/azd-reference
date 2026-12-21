@@ -712,6 +712,13 @@ function Test-MaesterOwnedCleanupPreDown {
     $journal=Get-MaesterOwnershipJournal -Session $session
     Assert-MaesterCleanupJournal $journal
     Assert-MaesterCleanupArmAuthority $journal.binding
+    # Read recorded pipelines before unlocking Azure, using the same exact
+    # definition checks as postdown. Unrecorded definitions stay untouched.
+    $protection=@{clientIds=@();objectIds=@()}
+    foreach ($record in @($journal.records | Where-Object { $_.kind -ceq 'AdoPipeline' -and $_.state -cne 'deleted' })) {
+      $target=Get-MaesterCleanupTarget $record $journal $protection
+      if ($target.action -cne 'Delete') { throw 'The owned Azure DevOps pipeline could not be verified before down. Reconcile the exact definition before retrying.' }
+    }
     $infraPath=Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1'
     if (-not (Test-Path -LiteralPath $infraPath)) { throw 'Infrastructure ownership receipt verification is unavailable; refusing azd down.' }
     Import-Module $infraPath -ErrorAction Stop

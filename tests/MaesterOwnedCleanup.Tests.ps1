@@ -736,6 +736,73 @@ Describe 'Owned principal membership and covered grant dependency checks' {
   }
 }
 
+Describe 'Pipeline ownership before Azure down' {
+  BeforeAll { Import-Module (Join-Path $script:hookRoot 'Maester-InfrastructureOwnership.psm1') }
+  BeforeEach {
+    $fixture=New-CleanupFixture -Root (Join-Path $TestDrive ([guid]::NewGuid().ToString())) -Ado
+    $script:pipelineProject='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    $script:pipelineRepository='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    $script:pipelineStatus=200
+    $script:pipelineDefinition=@{id=42;name='Maester';project=@{id=$pipelineProject};repository=@{id=$pipelineRepository;defaultBranch='refs/heads/main'};process=@{yamlFilename='/pipelines/maester.yml'};revision=3}
+    Mock Import-Module -ModuleName Maester-PreDownCleanup {}
+    Mock Assert-MaesterCleanupArmAuthority -ModuleName Maester-PreDownCleanup {}
+    Mock Test-MaesterInfrastructureOwnership -ModuleName Maester-PreDownCleanup { @{SafeToDelete=$true;PlanHash=$null;OwnedResourceIds=@();PresentOwnedLockIds=@()} }
+    Mock Unlock-MaesterInfrastructureLocks -ModuleName Maester-PreDownCleanup { throw 'Unexpected unlock.' }
+    Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup {
+      if ($Method -cne 'GET') { throw 'Unexpected provider write.' }
+      switch -Wildcard ($Path) {
+        '/_apis/connectionData?*' { @{StatusCode=200;Value=@{instanceId='cccccccc-cccc-4ccc-8ccc-cccccccccccc'}} }
+        '/_apis/projects/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa?*' { @{StatusCode=200;Value=@{id=$script:pipelineProject}} }
+        '/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/_apis/build/definitions/42?api-version=7.1' { @{StatusCode=$script:pipelineStatus;Value=$script:pipelineDefinition} }
+        default { throw 'Unexpected Azure DevOps route.' }
+      }
+    }
+  }
+
+  It 'checks only an acknowledged owned definition and blocks a changed <Field> before unlock' -ForEach @(
+    @{Field='none'; ErrorPattern=''}
+    @{Field='repository'; ErrorPattern='*pipeline repository*'}
+    @{Field='YAML'; ErrorPattern='*pipeline YAML path*'}
+    @{Field='ID'; ErrorPattern='*pipeline ID*'}
+    @{Field='project'; ErrorPattern='*pipeline project*'}
+    @{Field='unverified absence'; ErrorPattern='*pipeline could not be verified before down*'}
+  ) {
+    $session=Open-MaesterOwnershipJournal -ProjectRoot $fixture.Root -Binding $fixture.Binding -RequireExisting
+    try {
+      $record=Start-MaesterOwnedOperation -Session $session -Key 'pipeline/create' -Kind AdoPipeline -PlanHash ('a'*64) -Ownership Created -Expected @{
+        organizationId='cccccccc-cccc-4ccc-8ccc-cccccccccccc'; projectId=$pipelineProject; repositoryId=$pipelineRepository
+        pipelineName='Maester'; yamlPath='/pipelines/maester.yml'; branch='refs/heads/main'
+      }
+      $null=Complete-MaesterOwnedOperation -Session $session -OperationId $record.operationId -ExactIds @{pipelineId='42';pipelineRevision='3'}
+    } finally { $session.Dispose() }
+    switch ($Field) {
+      repository { $pipelineDefinition.repository.id='dddddddd-dddd-4ddd-8ddd-dddddddddddd' }
+      YAML { $pipelineDefinition.process.yamlFilename='/pipelines/Maester.yml' }
+      ID { $pipelineDefinition.id=43 }
+      project { $pipelineDefinition.project.id='dddddddd-dddd-4ddd-8ddd-dddddddddddd' }
+      'unverified absence' { $script:pipelineStatus=404 }
+    }
+
+    if ($Field -eq 'none') {
+      (Invoke-MaesterAzureDevOpsPreDownCleanup -ProjectRoot $fixture.Root -Binding $fixture.Binding).ExternalDeletionAttempted | Should -BeFalse
+    } else {
+      Mock Test-MaesterInfrastructureOwnership -ModuleName Maester-PreDownCleanup { @{SafeToDelete=$false;SafeToUnlock=$true;PlanHash=('c'*64);PresentOwnedLockIds=@('/exact/owned/lock')} }
+      { Test-MaesterOwnedCleanupPreDown -ProjectRoot $fixture.Root -Binding $fixture.Binding -ApprovedUnlockPlanHash ('c'*64) } | Should -Throw $ErrorPattern
+      Should -Invoke Test-MaesterInfrastructureOwnership -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+    }
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $Path -ceq '/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/_apis/build/definitions/42?api-version=7.1'
+    }
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -cne 'GET' }
+    Should -Invoke Unlock-MaesterInfrastructureLocks -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+  }
+
+  It 'does not discover or delete adopted definitions without an owned pipeline receipt' {
+    (Invoke-MaesterAzureDevOpsPreDownCleanup -ProjectRoot $fixture.Root -Binding $fixture.Binding).ExternalDeletionAttempted | Should -BeFalse
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+  }
+}
+
 Describe 'Supported pipeline deletion semantics' {
   It 'deletes the exact definition through the documented route without an unsupported revision query' {
     Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=204;Value=$null} }
