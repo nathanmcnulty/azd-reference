@@ -87,6 +87,14 @@ optional returned token-usage metadata supports consumer budget accounting.
 HTTP redirects and cookies are disabled. Tokens and raw service errors are not
 returned. Public Azure project endpoints only are supported in this pilot.
 
+When a live request fails, the sanitized terminating exception can carry
+`AzdFoundryFailureStage` and `AzdFoundryHttpStatus` in `Exception.Data`.
+The stage distinguishes an unsuccessful HTTP response, transport failure,
+timeout, response decoding, version mismatch, response validation, and an
+unexpected runtime exception. The status is present only after HTTP headers
+were received. A 2xx status shows the HTTP exchange succeeded. The structured
+result still must pass validation.
+
 ## Authority and qualification
 
 Setup version creation/readback uses Foundry project data-plane authority such

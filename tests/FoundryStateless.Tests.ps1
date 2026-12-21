@@ -214,3 +214,110 @@ Describe 'Foundry provenance and transport invariants' {
         }
     }
 }
+
+Describe 'Foundry runtime failure evidence' {
+    BeforeAll {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class FoundryTestHandler : HttpMessageHandler
+{
+    private readonly HttpStatusCode status;
+    private readonly string body;
+    private readonly Exception fault;
+    public int Calls { get; private set; }
+    public string VersionOverride { get; private set; }
+    public string PathAndQuery { get; private set; }
+
+    public FoundryTestHandler(int status, string body, Exception fault)
+    {
+        this.status = (HttpStatusCode)status;
+        this.body = body;
+        this.fault = fault;
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        Calls++;
+        PathAndQuery = request.RequestUri.PathAndQuery;
+        if (request.Headers.TryGetValues("x-agent-version-override", out var versions))
+            VersionOverride = versions.Single();
+        if (fault != null)
+            return Task.FromException<HttpResponseMessage>(fault);
+        return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+    }
+}
+"@
+    }
+
+    BeforeEach {
+        $script:fakeEndpoint = 'https://fixture.services.ai.azure.com/api/projects/review'
+        $script:fakeToken = ConvertTo-SecureString 'fixture-bearer-token' -AsPlainText -Force
+        $schema = @{ type = 'object'; additionalProperties = $false; properties = @{ status = @{ type = 'string'; enum = @('ready') } }; required = @('status') }
+        $script:fakeDefinition = New-AzdFoundryAgentDefinition -ModelDeployment 'gpt-6-luna' -Instructions 'Return the fixture result.' -OutputSchema $schema
+        $setupBody = @{ name = 'fixture-agent'; version = '1'; definition = $script:fakeDefinition } | ConvertTo-Json -Depth 25 -Compress
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, $setupBody, $null)
+        Mock -ModuleName Azd.FoundryStateless New-AzdFoundryHttpClient {
+            [Net.Http.HttpClient]::new($script:fixtureHandler, $false)
+        }
+        $script:fakeReceipt = Test-AzdFoundryAgentVersion -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken
+        $script:fakeResponse = @{
+            status = 'completed'; store = $false
+            output = @(@{ type = 'message'; role = 'assistant'; status = 'completed'; content = @(@{ type = 'output_text'; text = '{"status":"ready"}' }) })
+        }
+    }
+
+    It 'sends the exact version header through the HTTP client and accepts the verified result' {
+        $script:fixtureHandler = [FoundryTestHandler]::new(200, ($script:fakeResponse | ConvertTo-Json -Depth 10 -Compress), $null)
+        $result = Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint
+        $result.result.status | Should -BeExactly 'ready'
+        $script:fixtureHandler.VersionOverride | Should -BeExactly '1'
+        $script:fixtureHandler.PathAndQuery | Should -BeExactly '/api/projects/review/agents/fixture-agent/endpoint/protocols/openai/responses?api-version=v1'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+
+    It 'reports <Stage> with only a verified HTTP status when one was observed' -ForEach @(
+        @{ Stage = 'http-response'; Status = 403 }
+        @{ Stage = 'timeout'; Status = $null }
+        @{ Stage = 'transport-exception'; Status = $null }
+        @{ Stage = 'runtime-exception'; Status = $null }
+        @{ Stage = 'response-decoding'; Status = 200 }
+        @{ Stage = 'version-selection'; Status = 200 }
+        @{ Stage = 'response-validation'; Status = 200 }
+    ) {
+        $fault = $null
+        $body = 'private-fixture-marker'
+        switch ($Stage) {
+            'timeout' { $fault = [Threading.Tasks.TaskCanceledException]::new('private-fixture-marker') }
+            'transport-exception' { $fault = [Net.Http.HttpRequestException]::new('private-fixture-marker') }
+            'runtime-exception' { $fault = [InvalidOperationException]::new('private-fixture-marker') }
+            'version-selection' {
+                $script:fakeResponse.agent_reference = @{ name = 'fixture-agent'; version = '2' }
+                $body = $script:fakeResponse | ConvertTo-Json -Depth 10 -Compress
+            }
+            'response-validation' {
+                $script:fakeResponse.store = $true
+                $script:fakeResponse.error = 'private-fixture-marker'
+                $body = $script:fakeResponse | ConvertTo-Json -Depth 10 -Compress
+            }
+        }
+        $script:fixtureHandler = [FoundryTestHandler]::new([int]$Status, $body, $fault)
+        $failure = $null
+        try {
+            Invoke-AzdFoundryStatelessResponse -ProjectEndpoint $script:fakeEndpoint -AgentName 'fixture-agent' -AgentVersion '1' -Definition $script:fakeDefinition -AccessToken $script:fakeToken -VerificationReceipt $script:fakeReceipt -InputText 'private-fixture-marker' -UseAgentEndpoint
+        }
+        catch {
+            $failure = $_.Exception
+        }
+        $failure | Should -Not -BeNullOrEmpty
+        $failure.Data['AzdFoundryFailureStage'] | Should -BeExactly $Stage
+        $failure.Data['AzdFoundryHttpStatus'] | Should -Be $Status
+        ($failure.ToString() + ($failure.Data | ConvertTo-Json -Compress)) | Should -Not -Match 'private-fixture-marker|fixture-bearer-token'
+        $script:fixtureHandler.Calls | Should -Be 1
+    }
+}

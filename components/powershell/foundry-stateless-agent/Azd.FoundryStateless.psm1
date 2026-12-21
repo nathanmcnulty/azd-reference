@@ -95,25 +95,54 @@ function ConvertFrom-AzdFoundryJson {
     return ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String -Depth 40 -ErrorAction Stop
 }
 
+function New-AzdFoundryFailure {
+    param([string] $Stage, [string] $Message, [int] $StatusCode)
+
+    $failure = [InvalidOperationException]::new($Message)
+    $failure.Data['AzdFoundryFailureStage'] = $Stage
+    if ($StatusCode -ge 100) { $failure.Data['AzdFoundryHttpStatus'] = $StatusCode }
+    return $failure
+}
+
+function Get-AzdFoundryTransportFailureStage {
+    param([Exception] $Exception)
+
+    $stage = 'runtime-exception'
+    for ($cause = $Exception; $null -ne $cause; $cause = $cause.InnerException) {
+        if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) { return 'timeout' }
+        if ($cause -is [Net.Http.HttpRequestException]) { $stage = 'transport-exception' }
+    }
+    return $stage
+}
+
+function New-AzdFoundryHttpClient {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $handler.UseCookies = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromSeconds(120)
+    return $client
+}
+
 function Invoke-AzdFoundryHttp {
     param(
         [Parameter(Mandatory)][ValidateSet('GET', 'POST')][string] $Method,
         [Parameter(Mandatory)][uri] $Uri,
         [Parameter(Mandatory)][securestring] $AccessToken,
         [string] $BodyJson,
-        [ValidatePattern('^[1-9][0-9]{0,15}\z')][string] $AgentVersionOverride
+        [ValidatePattern('^[1-9][0-9]{0,15}\z')][string] $AgentVersionOverride,
+        [ref] $ResponseStatusCode
     )
-    $handler = [Net.Http.HttpClientHandler]::new()
-    $handler.AllowAutoRedirect = $false
-    $handler.UseCookies = $false
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromSeconds(120)
-    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), $Uri)
+    $client = $null
+    $request = $null
     $response = $null
     $stream = $null
     $memory = $null
     $pointer = [IntPtr]::Zero
+    $code = 0
     try {
+        $client = New-AzdFoundryHttpClient
+        $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::new($Method), $Uri)
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($AccessToken)
         $tokenText = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer)
         $request.Headers.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $tokenText)
@@ -124,11 +153,14 @@ function Invoke-AzdFoundryHttp {
         if ($Method -eq 'POST') { $request.Content = [Net.Http.StringContent]::new($BodyJson, [Text.Encoding]::UTF8, 'application/json') }
         $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
         $code = [int] $response.StatusCode
+        if ($null -ne $ResponseStatusCode) { $ResponseStatusCode.Value = $code }
         if ($code -lt 200 -or $code -ge 300) {
             $category = if ($code -in 401, 403) { 'authentication-or-authorization' } elseif ($code -eq 429) { 'throttled' } else { 'service-or-configuration' }
-            throw [InvalidOperationException]::new("Foundry HTTP $code ($category). No automatic retry was performed.")
+            throw (New-AzdFoundryFailure -Stage 'http-response' -StatusCode $code -Message "Foundry HTTP $code ($category). No automatic retry was performed.")
         }
-        if ($response.Content.Headers.ContentLength -gt 1048576) { throw [InvalidOperationException]::new('Foundry response exceeds the 1 MiB limit.') }
+        if ($response.Content.Headers.ContentLength -gt 1048576) {
+            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response exceeds the 1 MiB limit.')
+        }
         $stream = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
         $memory = [IO.MemoryStream]::new()
         $buffer = [byte[]]::new(8192)
@@ -136,27 +168,34 @@ function Invoke-AzdFoundryHttp {
         $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(120))
         try {
             while (($count = $stream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token).GetAwaiter().GetResult()) -gt 0) {
-                if ($memory.Length + $count -gt 1048576) { throw [InvalidOperationException]::new('Foundry response exceeds the 1 MiB limit.') }
+                if ($memory.Length + $count -gt 1048576) {
+                    throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response exceeds the 1 MiB limit.')
+                }
                 $memory.Write($buffer, 0, $count)
             }
         }
         finally { $deadline.Dispose() }
         try { return ConvertFrom-AzdFoundryJson ([Text.Encoding]::UTF8.GetString($memory.ToArray())) }
-        catch { throw [InvalidOperationException]::new('Foundry returned invalid or excessively nested JSON.') }
+        catch {
+            throw (New-AzdFoundryFailure -Stage 'response-decoding' -StatusCode $code -Message 'Foundry returned invalid or excessively nested JSON.')
+        }
     }
     catch {
         # Never propagate SDK/HTTP response bodies, headers, input, output or bearer tokens.
-        if ($_.Exception -is [InvalidOperationException] -and $_.Exception.Message -cmatch '^Foundry (HTTP \d{3} |response exceeds |returned invalid )') {
-            throw $_.Exception.Message
+        if ($_.Exception.Data.Contains('AzdFoundryFailureStage')) { throw }
+        $stage = Get-AzdFoundryTransportFailureStage $_.Exception
+        if ($stage -eq 'timeout') {
+            throw (New-AzdFoundryFailure -Stage $stage -StatusCode $code -Message 'Foundry request timed out. No automatic retry was performed.')
         }
-        throw 'Foundry request did not return a verified result. The outcome may be unknown; reconcile before retrying.'
+        throw (New-AzdFoundryFailure -Stage $stage -StatusCode $code -Message 'Foundry request did not return a verified result. The outcome may be unknown; reconcile before retrying.')
     }
     finally {
         if ($pointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
         if ($stream) { $stream.Dispose() }
         if ($memory) { $memory.Dispose() }
         if ($response) { $response.Dispose() }
-        $request.Dispose(); $client.Dispose(); $handler.Dispose()
+        if ($request) { $request.Dispose() }
+        if ($client) { $client.Dispose() }
     }
 }
 
@@ -256,49 +295,65 @@ function Invoke-AzdFoundryStatelessResponse {
         $body.agent_reference = @{ type = 'agent_reference'; name = $AgentName; version = $AgentVersion }
     }
     $request.BodyJson = ConvertTo-Json -InputObject $body -Depth 40 -Compress
+    $code = 0
+    $request.ResponseStatusCode = [ref] $code
     $response = Invoke-AzdFoundryHttp @request
-    if ($response['status'] -cne 'completed' -or $response['error'] -or $response['incomplete_details'] -or
-        $response['store'] -isnot [bool] -or $response['store'] -ne $false -or $response['background'] -or $response['conversation'] -or $response['previous_response_id']) {
-        throw 'Foundry response is incomplete, failed, stored or linked to conversation state; it cannot be used.'
-    }
-    if ($response['agent_reference'] -and ($response['agent_reference']['name'] -cne $AgentName -or [string]$response['agent_reference']['version'] -cne $AgentVersion)) {
-        throw 'Foundry response identifies a different agent version.'
-    }
-    $texts = [System.Collections.Generic.List[string]]::new()
-    foreach ($item in $response['output']) {
-        if ($item['type'] -ceq 'reasoning') { continue }
-        if ($item['type'] -cne 'message' -or $item['role'] -cne 'assistant' -or $item['status'] -cne 'completed') {
-            throw 'Foundry response contains a tool call or unexpected output item.'
-        }
-        foreach ($part in $item['content']) {
-            if ($part['type'] -cne 'output_text' -or $part['text'] -isnot [string]) { throw 'Foundry response contains refusal or unsupported content.' }
-            $texts.Add($part['text'])
-        }
-    }
-    $outputText = $texts -join "`n"
-    if (-not $outputText -or [Text.Encoding]::UTF8.GetByteCount($outputText) -gt 65536) { throw 'Foundry output is empty or exceeds 65536 UTF-8 bytes.' }
-    $schema = ConvertTo-AzdFoundryCanonicalJson $Definition['text']['format']['schema']
     try {
-        if (-not (Test-Json -Json $outputText -Schema $schema -ErrorAction Stop)) { throw 'Invalid output.' }
-        $result = ConvertFrom-AzdFoundryJson $outputText
-    }
-    catch { throw 'Foundry output does not match the reviewed JSON schema.' }
-    $receipt.status = 'completed'
-    $receipt['inputSha256'] = Get-AzdFoundryTextHash $InputText
-    $receipt['outputSha256'] = Get-AzdFoundryTextHash $outputText
-    $receipt['store'] = $false
-    if ($response['usage'] -is [System.Collections.IDictionary]) {
-        $usage = @{}
-        foreach ($key in @('input_tokens', 'output_tokens', 'total_tokens')) {
-            $value = $response['usage'][$key]
-            if ($value -isnot [long] -and $value -isnot [int]) { throw 'Foundry returned invalid token usage metadata.' }
-            if ($value -lt 0) { throw 'Foundry returned invalid token usage metadata.' }
-            $usage[$key] = $value
+        if ($response -isnot [System.Collections.IDictionary]) {
+            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry returned an unexpected response shape.')
         }
-        $receipt['usage'] = $usage
+        if ($response['status'] -cne 'completed' -or $response['error'] -or $response['incomplete_details'] -or
+            $response['store'] -isnot [bool] -or $response['store'] -ne $false -or $response['background'] -or $response['conversation'] -or $response['previous_response_id']) {
+            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response is incomplete, failed, stored or linked to conversation state; it cannot be used.')
+        }
+        $responseAgent = $response['agent_reference']
+        if ($null -ne $responseAgent -and $responseAgent -isnot [System.Collections.IDictionary]) {
+            throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry returned malformed agent version metadata.')
+        }
+        if ($responseAgent -and ($responseAgent['name'] -cne $AgentName -or [string]$responseAgent['version'] -cne $AgentVersion)) {
+            throw (New-AzdFoundryFailure -Stage 'version-selection' -StatusCode $code -Message 'Foundry response identifies a different agent version.')
+        }
+        $texts = [System.Collections.Generic.List[string]]::new()
+        foreach ($item in $response['output']) {
+            if ($item -isnot [System.Collections.IDictionary]) { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response contains an unexpected output item.') }
+            if ($item['type'] -ceq 'reasoning') { continue }
+            if ($item['type'] -cne 'message' -or $item['role'] -cne 'assistant' -or $item['status'] -cne 'completed') {
+                throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response contains a tool call or unexpected output item.')
+            }
+            foreach ($part in $item['content']) {
+                if ($part -isnot [System.Collections.IDictionary] -or $part['type'] -cne 'output_text' -or $part['text'] -isnot [string]) { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry response contains refusal or unsupported content.') }
+                $texts.Add($part['text'])
+            }
+        }
+        $outputText = $texts -join "`n"
+        if (-not $outputText -or [Text.Encoding]::UTF8.GetByteCount($outputText) -gt 65536) { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry output is empty or exceeds 65536 UTF-8 bytes.') }
+        $schema = ConvertTo-AzdFoundryCanonicalJson $Definition['text']['format']['schema']
+        try {
+            if (-not (Test-Json -Json $outputText -Schema $schema -ErrorAction Stop)) { throw 'Invalid output.' }
+            $result = ConvertFrom-AzdFoundryJson $outputText
+        }
+        catch { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry output does not match the reviewed JSON schema.') }
+        $receipt.status = 'completed'
+        $receipt['inputSha256'] = Get-AzdFoundryTextHash $InputText
+        $receipt['outputSha256'] = Get-AzdFoundryTextHash $outputText
+        $receipt['store'] = $false
+        if ($response['usage'] -is [System.Collections.IDictionary]) {
+            $usage = @{}
+            foreach ($key in @('input_tokens', 'output_tokens', 'total_tokens')) {
+                $value = $response['usage'][$key]
+                if ($value -isnot [long] -and $value -isnot [int]) { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry returned invalid token usage metadata.') }
+                if ($value -lt 0) { throw (New-AzdFoundryFailure -Stage 'response-validation' -StatusCode $code -Message 'Foundry returned invalid token usage metadata.') }
+                $usage[$key] = $value
+            }
+            $receipt['usage'] = $usage
+        }
+        # Consumer owns the result's data classification, review and storage. The receipt is metadata only.
+        return @{ result = $result; receipt = $receipt }
     }
-    # Consumer owns the result's data classification, review and storage. The receipt is metadata only.
-    return @{ result = $result; receipt = $receipt }
+    catch {
+        if ($_.Exception.Data.Contains('AzdFoundryFailureStage')) { throw }
+        throw (New-AzdFoundryFailure -Stage 'runtime-exception' -StatusCode $code -Message 'Foundry response processing failed before it could be verified.')
+    }
 }
 
 Export-ModuleMember -Function New-AzdFoundryAgentDefinition, Publish-AzdFoundryAgentVersion, Test-AzdFoundryAgentVersion, Invoke-AzdFoundryStatelessResponse
