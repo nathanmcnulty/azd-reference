@@ -765,7 +765,7 @@ Describe 'Pipeline ownership before Azure down' {
     @{Field='YAML'; ErrorPattern='*pipeline YAML path*'}
     @{Field='ID'; ErrorPattern='*pipeline ID*'}
     @{Field='project'; ErrorPattern='*pipeline project*'}
-    @{Field='unverified absence'; ErrorPattern='*pipeline could not be verified before down*'}
+    @{Field='unverified absence'; ErrorPattern='*HTTP 404 without durable DELETE acknowledgement*'}
   ) {
     $session=Open-MaesterOwnershipJournal -ProjectRoot $fixture.Root -Binding $fixture.Binding -RequireExisting
     try {
@@ -809,9 +809,180 @@ Describe 'Supported pipeline deletion semantics' {
     InModuleScope Maester-PreDownCleanup {
       $entry=@{provider='Ado';target='/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/_apis/build/definitions/42?api-version=7.1'}
       $record=@{kind='AdoPipeline';exactIds=@{pipelineId='42';pipelineRevision='3'}}
-      Invoke-MaesterCleanupDelete $entry $record @{}
+      (Invoke-MaesterCleanupDelete $entry $record @{}) | Should -Be 204
     }
     Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter { $Method -eq 'DELETE' -and $Path -ceq '/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/_apis/build/definitions/42?api-version=7.1' }
+  }
+}
+
+Describe 'Direct PostDown Azure DevOps pipeline deletion acknowledgement' {
+  BeforeAll {
+    function Get-PipelinePostDownFixtureJournal($Fixture) {
+      $session=Open-MaesterOwnershipJournal -ProjectRoot $Fixture.Root -Binding $Fixture.Binding -RequireExisting
+      try { Get-MaesterOwnershipJournal $session } finally { $session.Dispose() }
+    }
+  }
+
+  BeforeEach {
+    $fixture=New-CleanupFixture -Root (Join-Path $TestDrive ([guid]::NewGuid().ToString())) -Ado
+    $project='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    $repository='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    $organization='cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    $global:CleanupFixtureState=@{
+      Project=$project; Repository=$repository; Organization=$organization
+      Pipeline=@{id=42;revision=3;project=@{id=$project};repository=@{id=$repository;defaultBranch='refs/heads/main'};process=@{yamlFilename='/pipelines/maester.yml'}}
+      PipelinePresent=$true; PipelineDeleteStatus=204; PipelineDeleteCalls=0; FailPipelineReadAfterDelete=$false
+      RepositoryPresent=$true; FailRepositoryDelete=$false; RepositoryDeleteCalls=0
+    }
+    $session=Open-MaesterOwnershipJournal -ProjectRoot $fixture.Root -Binding $fixture.Binding -RequireExisting
+    try {
+      $null=Set-MaesterOwnedOperationState -Session $session -OperationId $fixture.Record.operationId -State deleting
+      $null=Set-MaesterOwnedOperationState -Session $session -OperationId $fixture.Record.operationId -State deleted
+      $operation=Start-MaesterOwnedOperation -Session $session -Key 'pipeline/create' -Kind AdoPipeline -PlanHash ('a'*64) -Ownership Created -Expected @{
+        organizationId=$organization; projectId=$project; repositoryId=$repository
+        yamlPath='/pipelines/maester.yml'; branch='refs/heads/main'
+      }
+      $null=Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{pipelineId='42';pipelineRevision='3'}
+      $repo=Start-MaesterOwnedOperation -Session $session -Key 'repository/create' -Kind AdoRepository -PlanHash ('b'*64) -Ownership Created -Expected @{
+        organizationId=$organization; projectId=$project
+      }
+      $null=Complete-MaesterOwnedOperation -Session $session -OperationId $repo.operationId -ExactIds @{repositoryId=$repository}
+    } finally { $session.Dispose() }
+    $parameters=@{ProjectRoot=$fixture.Root;Binding=$fixture.Binding}
+    Mock Assert-MaesterCleanupArmAuthority -ModuleName Maester-PreDownCleanup {}
+    Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@();objectIds=@()} }
+    Mock Initialize-MaesterCleanupExchange -ModuleName Maester-PreDownCleanup {}
+    Mock Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup {
+      $state=$global:CleanupFixtureState
+      switch -Wildcard ($Path) {
+        '/_apis/connectionData?*' { return @{StatusCode=200;Value=@{instanceId=$state.Organization}} }
+        "/_apis/projects/$($state.Project)?*" { return @{StatusCode=200;Value=@{id=$state.Project}} }
+        "/$($state.Project)/_apis/build/definitions/42?api-version=7.1" {
+          if ($Method -ceq 'DELETE') {
+            $state.PipelineDeleteCalls++
+            $state.PipelinePresent=$false
+            return @{StatusCode=$state.PipelineDeleteStatus;Value=$null}
+          }
+          if ($state.PipelineDeleteCalls -and $state.FailPipelineReadAfterDelete) { throw 'Synthetic pipeline GET failure after DELETE.' }
+          if (-not $state.PipelinePresent) { return @{StatusCode=404;Value=$null} }
+          return @{StatusCode=200;Value=$state.Pipeline}
+        }
+        "/$($state.Project)/_apis/git/repositories/$($state.Repository)?api-version=7.1" {
+          if ($Method -ceq 'DELETE') {
+            $state.RepositoryDeleteCalls++
+            if ($state.FailRepositoryDelete) { throw 'Synthetic later repository DELETE failure.' }
+            $state.RepositoryPresent=$false
+            return @{StatusCode=204;Value=$null}
+          }
+          if (-not $state.RepositoryPresent) { return @{StatusCode=404;Value=$null} }
+          return @{StatusCode=200;Value=@{id=$state.Repository;project=@{id=$state.Project}}}
+        }
+        "*/pipelinepermissions/repository/$($state.Project).$($state.Repository)?*" {
+          return @{StatusCode=200;Value=@{resource=@{type='repository';id="$($state.Project).$($state.Repository)"};allPipelines=@{authorized=$false};pipelines=@()}}
+        }
+        { $_ -like '*/refs?*' -or $_ -like '*/pullrequests?*' -or $_ -like '*/build/definitions?repositoryId=*' } {
+          return @{StatusCode=200;Value=@{value=@()}}
+        }
+        default { throw "Unexpected Azure DevOps test route: $Path" }
+      }
+    }
+  }
+
+  It 'blocks a first exact HTTP 404 before an approval or any DELETE' {
+    $global:CleanupFixtureState.PipelinePresent=$false
+    { Get-MaesterOwnedCleanupPlan @parameters } | Should -Throw '*HTTP 404 without durable DELETE acknowledgement*'
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -ceq 'DELETE' }
+    (Get-PipelinePostDownFixtureJournal $fixture).records[1].state | Should -BeExactly applied
+  }
+
+  It 'rejects stale <Field> before any DELETE when applying a previously approved plan' -ForEach @(
+    @{Field='branch';Expected='*pipeline branch*'}
+    @{Field='ordinal branch';Expected='*pipeline branch*'}
+    @{Field='ordinal YAML path';Expected='*pipeline YAML path*'}
+    @{Field='ordinal repository ID';Expected='*pipeline repository*'}
+    @{Field='revision';Expected='*pipeline revision*'}
+    @{Field='non-integer revision';Expected='*pipeline revision*'}
+  ) {
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    switch ($Field) {
+      branch { $global:CleanupFixtureState.Pipeline.repository.defaultBranch='refs/heads/other' }
+      'ordinal branch' { $global:CleanupFixtureState.Pipeline.repository.defaultBranch="refs/heads/ma$([char]0x00ad)in" }
+      'ordinal YAML path' { $global:CleanupFixtureState.Pipeline.process.yamlFilename="/pipelines/mae$([char]0x00ad)ster.yml" }
+      'ordinal repository ID' { $global:CleanupFixtureState.Pipeline.repository.id="bbbb$([char]0x00ad)bbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }
+      revision { $global:CleanupFixtureState.Pipeline.revision=4 }
+      'non-integer revision' { $global:CleanupFixtureState.Pipeline.revision='3' }
+    }
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash } | Should -Throw $Expected
+    Should -Invoke Invoke-MaesterCleanupAdoRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -ceq 'DELETE' }
+    (Get-PipelinePostDownFixtureJournal $fixture).records[1].state | Should -BeExactly applied
+  }
+
+  It 'leaves a DELETE HTTP 404 unresolved and refuses to repeat the deletion' {
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    $global:CleanupFixtureState.PipelineDeleteStatus=404
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash } | Should -Throw '*DELETE returned HTTP 404 without acknowledgement*'
+    $record=(Get-PipelinePostDownFixtureJournal $fixture).records[1]
+    $record.state | Should -BeExactly deleting
+    $record.Contains('deleteStatusCode') | Should -BeFalse
+    { Get-MaesterOwnedCleanupPlan @parameters } | Should -Throw '*deletion intent without durable DELETE acknowledgement*'
+    $global:CleanupFixtureState.PipelineDeleteCalls | Should -Be 1
+    $global:CleanupFixtureState.RepositoryDeleteCalls | Should -Be 0
+  }
+
+  It 'blocks when a successful DELETE response cannot be durably checkpointed' {
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    Mock Move-MaesterJournalCheckpoint -ModuleName Maester-OwnershipJournal {
+      $staged=Get-Content -LiteralPath $Source -Raw | ConvertFrom-Json -AsHashtable
+      if ($staged.records[1].Contains('deleteStatusCode')) { throw 'Synthetic acknowledgement checkpoint failure.' }
+      [IO.File]::Move($Source,$Destination,$true)
+    }
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash } | Should -Throw '*Synthetic acknowledgement checkpoint failure*'
+    $record=(Get-PipelinePostDownFixtureJournal $fixture).records[1]
+    $record.state | Should -BeExactly deleting
+    $record.Contains('deleteStatusCode') | Should -BeFalse
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -PreviewOnly } | Should -Throw '*deletion intent without durable DELETE acknowledgement*'
+    $global:CleanupFixtureState.PipelineDeleteCalls | Should -Be 1
+    $global:CleanupFixtureState.RepositoryDeleteCalls | Should -Be 0
+  }
+
+  It 'persists HTTP <Status> before readback, then resumes after verified absence without another DELETE' -ForEach @(
+    @{Status=200}
+    @{Status=204}
+  ) {
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    $global:CleanupFixtureState.PipelineDeleteStatus=$Status
+    $global:CleanupFixtureState.FailPipelineReadAfterDelete=$true
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash } | Should -Throw '*Synthetic pipeline GET failure after DELETE*'
+    $record=(Get-PipelinePostDownFixtureJournal $fixture).records[1]
+    $record.state | Should -BeExactly deleting
+    $record.deleteStatusCode | Should -Be $Status
+    $global:CleanupFixtureState.FailPipelineReadAfterDelete=$false
+    $global:CleanupFixtureState.PipelinePresent=$true
+    { Get-MaesterOwnedCleanupPlan @parameters } | Should -Throw '*not yet verified absent*'
+    $global:CleanupFixtureState.PipelinePresent=$false
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    $plan.Entries[0].action | Should -BeExactly AlreadyAbsent
+    (Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash).Completed | Should -BeTrue
+    $global:CleanupFixtureState.PipelineDeleteCalls | Should -Be 1
+    $global:CleanupFixtureState.RepositoryDeleteCalls | Should -Be 1
+    (Get-PipelinePostDownFixtureJournal $fixture).records[1].state | Should -BeExactly deleted
+  }
+
+  It 'preserves the terminal acknowledged pipeline deletion when a later repository action fails' {
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    $global:CleanupFixtureState.FailRepositoryDelete=$true
+    { Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash } | Should -Throw '*Synthetic later repository DELETE failure*'
+    $journal=Get-PipelinePostDownFixtureJournal $fixture
+    $journal.records[1].state | Should -BeExactly deleted
+    $journal.records[1].deleteStatusCode | Should -Be 204
+    $journal.records[2].state | Should -BeExactly deleting
+    $global:CleanupFixtureState.FailRepositoryDelete=$false
+    $plan=Get-MaesterOwnedCleanupPlan @parameters
+    $plan.Entries.Count | Should -Be 1
+    $plan.Entries[0].kind | Should -BeExactly AdoRepository
+    (Invoke-MaesterOwnedCleanupPostDown @parameters -ApprovedPlanHash $plan.PlanHash).Completed | Should -BeTrue
+    $global:CleanupFixtureState.PipelineDeleteCalls | Should -Be 1
+    $global:CleanupFixtureState.RepositoryDeleteCalls | Should -Be 2
   }
 }
 

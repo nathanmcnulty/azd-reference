@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.3.3 - 2026-12-21
+
+- Persist the exact Azure DevOps pipeline DELETE acknowledgement before absence verification so PostDown can resume without repeating a DELETE. Keep first-time 404 and interrupted acknowledgements blocked for reconciliation.
+- Compare Azure DevOps pipeline branch and YAML paths ordinally, preserving case sensitivity and rejecting a visually equivalent but different path.
+
 ## 4.3.2 - 2026-12-21
 
 - Add report-only journal inventories for Azure DevOps service endpoint project references and pipeline permissions, with exact observed after-state required to acknowledge a complete receipt.
