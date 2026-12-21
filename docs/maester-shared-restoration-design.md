@@ -111,6 +111,23 @@ automatically replay a write. Different providers remain independent
 operations, with partial completion visible to the caller and remaining
 uncovered mutations visible to down.
 
+The local checkpoint helper in `tooling/Maester-SharedRestorationCheckpoint.psm1`
+exercises this retry boundary against synthetic observations. Use an existing,
+trusted private directory. A canonical target digest identifies one checkpoint
+file in that directory. Exclusive creation and a durable flush preserve the
+original pending intent with its operation ID, journal, plan, approval, version,
+beforestate and afterstate digests, and approval expiry. A second initializer
+cannot replace the file. Reopening takes exclusive access and checks the exact
+binding and observation order before appending.
+
+Readback appends an observation and preserves the pending record. Matching
+beforestate remains an observation without attributed success. Matching
+afterstate requires fresh review. Unknown state, absence, unrelated edits, and
+incomplete file records cannot authorize a retry. The helper never calls a
+provider or emits a mutation or retry permission. It has no production caller.
+A future executor will still need compatible generation links, one-time approval
+enforcement, and evidence that the target provider enforces its precondition.
+
 ## Acceptance before enablement
 
 Exercise actual setup and cleanup callers against inert transports. Include
