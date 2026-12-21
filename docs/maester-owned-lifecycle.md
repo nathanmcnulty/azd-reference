@@ -41,9 +41,24 @@ This lets a host separately approve unrun pipeline preparation, exact-pipeline
 authorization and later chosen schedule/file updates without losing teardown
 evidence. It does not activate schedules or authorize runs by itself.
 
+## Azure DevOps ownership adoption
+
+Record an `AdoPipeline` creation intent in the bound setup journal before creating
+the definition. Complete it only from the acknowledged create response with
+its exact definition ID and revision, and bind the intent to the organization,
+project, repository, branch and case-sensitive YAML path. Reuse of a definition
+does not establish ownership. Leave existing adopted definitions outside the
+owned pipeline ledger. Predown reads owned definitions by ID and stops before
+Azure unlock if the definition is missing, inaccessible or fails the tuple
+check. Postdown rechecks the tuple at its own approved deletion boundary.
+
+The 4.x entrypoint requires both ownership receipts and synchronized lifecycle
+callers. The 1.x `AZDO_PIPELINE_*` environment fields are insufficient to
+migrate an existing definition into this ledger.
+
 ## Hook order and approval
 
-1. **Predown** checks receipts, fresh ARM context and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
+1. **Predown** checks receipts, fresh ARM context, any journal-owned Azure DevOps pipeline definitions and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
 2. If deployment-owned delete locks exist, a **separate default-No confirmation or exact current unlock-plan hash** authorizes only those IDs. Foreign locks block. If azd's later infrastructure prompt is canceled, these explicitly approved locks remain removed; Azure resources and external authorization remain unchanged.
 3. **Azd** presents its normal infrastructure-deletion confirmation. A generic `--force` is not approval of the hook's unlock or external-cleanup plans.
 4. **Postdown** proves the exact bound resource group/runtime absent, loads the latest journal under its lifetime lock, and creates a fresh external cleanup plan. Directly invoking postdown while Azure remains is rejected.

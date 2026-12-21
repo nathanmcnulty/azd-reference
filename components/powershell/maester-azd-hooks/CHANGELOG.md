@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.3.1 - 2026-12-21
+
+- Verify the exact journal-owned Azure DevOps pipeline definition before predown allows Azure unlock or teardown.
+
 ## 4.3.0 - 2026-12-21
 
 - Record verified terminal down evidence and allow another generation when the previous infrastructure and empty setup journal are reconciled. Generation-aware setup and cleanup use an exact infrastructure ownership ID.
