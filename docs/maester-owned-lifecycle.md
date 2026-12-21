@@ -23,6 +23,43 @@ Setup holds one local lifecycle lock before fresh target revalidation and throug
 
 New grants and federated credentials on an adopted parent have their own ownership. Deployment-owned external identities and objects must stay dedicated for their entire lifetime; do not repurpose, share or concurrently edit them. Configuration/dependency checks cover the reviewed fields (including web redirects, identifier URIs and sign-in audience), not every possible application property or downstream reference. They are not a guarantee that arbitrary later reuse will be discovered. Reusing an application, service connection, pipeline or repository does not make that parent deployment-owned. Shared changes requiring concurrency-safe restoration remain explicit unresolved records until a supported recovery flow exists. A later material update to an already recorded shared mutation/publication can require reconciliation; the journal does not silently rewrite earlier before/after history.
 
+### Azure DevOps shared mutation inventories
+
+The ownership journal accepts optional complete before and after inventories
+for `AdoServiceConnectionBinding` and `AdoPipelineAuthorization`. Use them
+only with an immutable binding containing `adoOrganizationUrl`,
+`organizationId`, and `adoProjectId` or `projectId`. Validate the exact
+organization, project, and endpoint ID or permission resource type and ID on
+the provider read. An inventory represents the entire response for that
+resource. If the read is filtered, partial, or indeterminate, stop before
+preparing a complete receipt.
+
+- Endpoint binding snapshots include `appId`, `scope`, `issuer`, `subject`,
+  the Boolean flags `isDraft`, `isReady`, and `isShared`, and the
+  `projectReferences` array. Each reference includes the exact `projectId`
+  and `projectNameSha256`, `nameSha256`, and `descriptionSha256` for the
+  provider fields `projectReference.name`, `name`, and `description`,
+  respectively. Hash the exact UTF-8 text as lowercase SHA256 hex, including
+  empty strings. Record provider null or absent text as explicit null. The
+  journal stores comparison digests for free text. Both snapshots must
+  include the target project reference, and the after snapshot must match
+  the expected application ID.
+- Permission snapshots include Boolean `allPipelinesAuthorized` and the
+  full `pipelinePermissions` array. Each row includes the positive
+  decimal string `pipelineId` and the Boolean `authorized`. Include
+  denied rows and preserve an explicitly empty inventory as an empty array.
+  Optional legacy `pipelineIds` must exactly match the authorized subset.
+
+Each inventory accepts up to 256 unique identities. Write pending intent
+with the complete planned after snapshot before any remote mutation. After
+an acknowledged mutation, pass the complete observed after snapshot
+explicitly to `Complete-MaesterOwnedOperation`. Array order does not affect
+the comparison. An absent, partial, or different observation leaves the
+receipt pending. Legacy receipts remain readable with their original
+evidence. These inventories support drift review. Automatic restoration
+remains disabled pending provider qualification of conditional writes and
+any required replay data.
+
 ## Owned repository publication updates
 
 Hooks 3.1.0 supports one narrow successor contract for a branch in a receipted,
@@ -41,9 +78,24 @@ This lets a host separately approve unrun pipeline preparation, exact-pipeline
 authorization and later chosen schedule/file updates without losing teardown
 evidence. It does not activate schedules or authorize runs by itself.
 
+## Azure DevOps ownership adoption
+
+Record an `AdoPipeline` creation intent in the bound setup journal before creating
+the definition. Complete it only from the acknowledged create response with
+its exact definition ID and revision, and bind the intent to the organization,
+project, repository, branch and case-sensitive YAML path. Reuse of a definition
+does not establish ownership. Leave existing adopted definitions outside the
+owned pipeline ledger. Predown reads owned definitions by ID and stops before
+Azure unlock if the definition is missing, inaccessible or fails the tuple
+check. Postdown rechecks the tuple at its own approved deletion boundary.
+
+The 4.x entrypoint requires both ownership receipts and synchronized lifecycle
+callers. The 1.x `AZDO_PIPELINE_*` environment fields are insufficient to
+migrate an existing definition into this ledger.
+
 ## Hook order and approval
 
-1. **Predown** checks receipts, fresh ARM context and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
+1. **Predown** checks receipts, fresh ARM context, any journal-owned Azure DevOps pipeline definitions and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
 2. If deployment-owned delete locks exist, a **separate default-No confirmation or exact current unlock-plan hash** authorizes only those IDs. Foreign locks block. If azd's later infrastructure prompt is canceled, these explicitly approved locks remain removed; Azure resources and external authorization remain unchanged.
 3. **Azd** presents its normal infrastructure-deletion confirmation. A generic `--force` is not approval of the hook's unlock or external-cleanup plans.
 4. **Postdown** proves the exact bound resource group/runtime absent, loads the latest journal under its lifetime lock, and creates a fresh external cleanup plan. Directly invoking postdown while Azure remains is rejected.

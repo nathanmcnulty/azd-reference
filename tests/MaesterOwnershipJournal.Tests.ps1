@@ -440,6 +440,165 @@ Describe 'Durable environment-bound Maester ownership journal' {
     { Start-MaesterOwnedOperation -Session $session -Key 'wrong-project' -Kind AdoPipelineAuthorization -Ownership Mutation -PlanHash ('e' * 64) -Expected @{ organizationId = $expected.principalId; projectId = $expected.appRoleId; resourceType = 'repository'; resourceId = $composite } -Before @{ allPipelinesAuthorized = $false } -After @{ allPipelinesAuthorized = $true } } | Should -Throw '*exact project*'
   }
 
+  Context 'Complete Azure DevOps mutation inventories' {
+    BeforeEach {
+      $binding.adoOrganizationUrl = 'https://dev.azure.com/example'
+      $binding.organizationId = $expected.principalId
+      $binding.adoProjectId = $expected.resourceId
+      $endpoint = $expected.appRoleId
+      $permission = @{
+        Key = 'endpoint-access'
+        Kind = 'AdoPipelineAuthorization'
+        PlanHash = 'e' * 64
+        Ownership = 'Mutation'
+        Expected = @{
+          organizationId = $binding.organizationId; projectId = $binding.adoProjectId
+          resourceType = 'endpoint'; resourceId = $endpoint; pipelineId = '23'
+        }
+        Before = @{ allPipelinesAuthorized = $false; pipelinePermissions = @(@{ pipelineId = '19'; authorized = $false }) }
+        After = @{
+          allPipelinesAuthorized = $false
+          pipelinePermissions = @(@{ pipelineId = '19'; authorized = $false }, @{ pipelineId = '23'; authorized = $true })
+          pipelineIds = @('23')
+        }
+      }
+      $references = @(
+        @{ projectId = $binding.adoProjectId; projectNameSha256 = '1' * 64; nameSha256 = '2' * 64; descriptionSha256 = $null }
+        @{ projectId = '77777777-7777-4777-8777-777777777777'; projectNameSha256 = '3' * 64; nameSha256 = '4' * 64; descriptionSha256 = '5' * 64 }
+      )
+      $endpointBinding = @{
+        Key = 'endpoint-binding'
+        Kind = 'AdoServiceConnectionBinding'
+        PlanHash = 'f' * 64
+        Ownership = 'Mutation'
+        Expected = @{
+          organizationId = $binding.organizationId; projectId = $binding.adoProjectId
+          serviceConnectionId = $endpoint; applicationObjectId = '88888888-8888-4888-8888-888888888888'
+          appId = '99999999-9999-4999-8999-999999999999'
+        }
+        Before = @{
+          projectReferences = $references; isShared = $true; isDraft = $false; isReady = $true
+          appId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; scope = $binding.resourceGroupId
+          issuer = 'https://issuer.example'; subject = 'previous-subject'
+        }
+      }
+      $endpointBinding.After = $endpointBinding.Before.Clone()
+      $endpointBinding.After.appId = $endpointBinding.Expected.appId
+      $endpointBinding.After.subject = 'new-subject'
+    }
+
+    It 'persists both inventories and acknowledges a reordered readback of the same identities' {
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      $operation = Start-MaesterOwnedOperation -Session $session @endpointBinding
+      $observed = $endpointBinding.After.Clone()
+      $observed.projectReferences = @($references[0])
+      $endpointAck = @{ Session = $session; OperationId = $operation.operationId; ExactIds = @{ serviceConnectionId = $endpoint } }
+      { Complete-MaesterOwnedOperation @endpointAck -After $observed } | Should -Throw '*differs from the planned*'
+      $observed.projectReferences = @($references[1], $references[0])
+      $observed.subject = "new-$([char]0x00ad)subject"
+      { Complete-MaesterOwnedOperation @endpointAck -After $observed } | Should -Throw '*differs from the planned*'
+      $observed.subject = $endpointBinding.After.subject
+      $null = Complete-MaesterOwnedOperation @endpointAck -After $observed
+      $operation = Start-MaesterOwnedOperation -Session $session @permission
+      $observed = $permission.After.Clone()
+      $observed.pipelinePermissions = @($permission.After.pipelinePermissions[1], $permission.After.pipelinePermissions[0])
+      $ack = @{ Session = $session; OperationId = $operation.operationId; ExactIds = @{ resourceId = $endpoint }; After = $observed }
+      $first = Complete-MaesterOwnedOperation @ack
+      (Complete-MaesterOwnedOperation @ack).updatedUtc | Should -BeExactly $first.updatedUtc
+      $session.Dispose()
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding -RequireExisting
+      $records = (Get-MaesterOwnershipJournal $session).records
+      $records[0].after.projectReferences.Count | Should -Be 2
+      $records[0].after.projectReferences[0].descriptionSha256 | Should -BeNullOrEmpty
+      $records[0].after.projectReferences[1].descriptionSha256 | Should -BeExactly ('5' * 64)
+      $records[1].before.pipelinePermissions[0].authorized | Should -BeFalse
+      $records[1].after.pipelinePermissions[1].pipelineId | Should -BeExactly '23'
+      $records[1].after.pipelinePermissions[1].authorized | Should -BeTrue
+    }
+
+    It 'preserves explicit empty permissions, and existing records without full inventories' {
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      $permission.Before.pipelinePermissions = @()
+      $operation = Start-MaesterOwnedOperation -Session $session @permission
+      $operation.before.pipelinePermissions.Count | Should -Be 0
+      $null = Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{ resourceId = $endpoint } -After $permission.After
+      foreach ($snapshot in @($endpointBinding.Before, $endpointBinding.After)) {
+        $snapshot.Remove('projectReferences')
+        $snapshot.Remove('isShared')
+      }
+      $operation = Start-MaesterOwnedOperation -Session $session @endpointBinding
+      Complete-MaesterOwnedOperation -Session $session -OperationId $operation.operationId -ExactIds @{ serviceConnectionId = $endpoint } | Out-Null
+      (Get-MaesterOwnershipJournal $session).records[1].after.Contains('projectReferences') | Should -BeFalse
+    }
+
+    It 'rejects a permission inventory with <Case> before recording a pending operation' -TestCases @(
+      @{ Case = 'a missing paired snapshot'; ErrorPattern = '*paired*' }
+      @{ Case = 'a null array'; ErrorPattern = '*bounded*' }
+      @{ Case = 'a non-Boolean authorization'; ErrorPattern = '*Boolean pipeline permission*' }
+      @{ Case = 'a missing all-pipelines field'; ErrorPattern = '*all-pipelines authorization*' }
+      @{ Case = 'a duplicate identity'; ErrorPattern = '*duplicate identity*' }
+      @{ Case = 'a legacy ID mismatch'; ErrorPattern = '*disagree*' }
+      @{ Case = 'no organization URL'; ErrorPattern = '*immutable organization URL*' }
+      @{ Case = 'a foreign project'; ErrorPattern = '*immutable binding*' }
+    ) {
+      param($Case, $ErrorPattern)
+      switch ($Case) {
+        'a missing paired snapshot' { $permission.Before.Remove('pipelinePermissions') }
+        'a null array' { $permission.Before.pipelinePermissions = $null }
+        'a non-Boolean authorization' { $permission.Before.pipelinePermissions[0].authorized = 'false' }
+        'a missing all-pipelines field' { $permission.Before.Remove('allPipelinesAuthorized') }
+        'a duplicate identity' { $permission.After.pipelinePermissions += @{ pipelineId = '19'; authorized = $true } }
+        'a legacy ID mismatch' { $permission.After.pipelineIds = @('19') }
+        'no organization URL' { $binding.Remove('adoOrganizationUrl') }
+        'a foreign project' { $permission.Expected.projectId = $endpoint }
+      }
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      { Start-MaesterOwnedOperation -Session $session @permission } | Should -Throw $ErrorPattern
+      (Get-MaesterOwnershipJournal $session).records.Count | Should -Be 0
+    }
+
+    It 'rejects an endpoint inventory with <Case> before recording a pending operation' -TestCases @(
+      @{ Case = 'a missing target reference'; ErrorPattern = '*exact target project reference*' }
+      @{ Case = 'raw provider text'; ErrorPattern = '*SHA256 digest*' }
+      @{ Case = 'a provider payload'; ErrorPattern = '*unsupported field*' }
+      @{ Case = 'a duplicate project'; ErrorPattern = '*duplicate identity*' }
+      @{ Case = 'a missing provider status'; ErrorPattern = '*missing*isReady*' }
+      @{ Case = 'a foreign application in the after snapshot'; ErrorPattern = '*exact expected application ID*' }
+    ) {
+      param($Case, $ErrorPattern)
+      switch ($Case) {
+        'a missing target reference' { $endpointBinding.Before.projectReferences = @($references[1]) }
+        'raw provider text' { $references[1].descriptionSha256 = 'private description' }
+        'a provider payload' { $references[1].authorization = @{ unsafe = 'example' } }
+        'a duplicate project' { $endpointBinding.Before.projectReferences += $references[0] }
+        'a missing provider status' { $endpointBinding.Before.Remove('isReady') }
+        'a foreign application in the after snapshot' { $endpointBinding.After.appId = $endpointBinding.Before.appId }
+      }
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      { Start-MaesterOwnedOperation -Session $session @endpointBinding } | Should -Throw $ErrorPattern
+      (Get-MaesterOwnershipJournal $session).records.Count | Should -Be 0
+    }
+
+    It 'keeps the pending snapshot after absent, partial, or drifted observations' {
+      $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+      $operation = Start-MaesterOwnedOperation -Session $session @permission
+      $ack = @{ Session = $session; OperationId = $operation.operationId; ExactIds = @{ resourceId = $endpoint } }
+      $digest = (Get-FileHash -LiteralPath $path).Hash
+      { Complete-MaesterOwnedOperation @ack } | Should -Throw '*explicit observed after values*'
+      $observed = $permission.After.Clone()
+      $observed.pipelinePermissions = @($permission.After.pipelinePermissions[1])
+      { Complete-MaesterOwnedOperation @ack -After $observed } | Should -Throw '*differs from the planned*'
+      $observed = $permission.After.Clone()
+      $observed.allPipelinesAuthorized = $true
+      { Complete-MaesterOwnedOperation @ack -After $observed } | Should -Throw '*differs from the planned*'
+      { Complete-MaesterOwnedOperation @ack -After $permission.After -ErrorAction Stop } | Should -Not -Throw
+      $appliedDigest = (Get-FileHash -LiteralPath $path).Hash
+      $appliedDigest | Should -Not -Be $digest
+      { Complete-MaesterOwnedOperation @ack -After $observed } | Should -Throw '*differs from the planned*'
+      (Get-FileHash -LiteralPath $path).Hash | Should -Be $appliedDigest
+    }
+  }
+
   It 'accepts safe opaque Exchange identities without storing provider result blobs' {
     $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
     $operation = Start-MaesterOwnedOperation -Session $session -Key 'exchange-role' -Kind ExchangeRoleAssignment -Ownership Created -PlanHash ('f' * 64) -Expected @{ servicePrincipalId = $expected.principalId; roleName = 'View-Only Configuration' }

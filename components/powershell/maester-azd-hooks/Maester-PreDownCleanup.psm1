@@ -712,6 +712,13 @@ function Test-MaesterOwnedCleanupPreDown {
     $journal=Get-MaesterOwnershipJournal -Session $session
     Assert-MaesterCleanupJournal $journal
     Assert-MaesterCleanupArmAuthority $journal.binding
+    # Read recorded pipelines before unlocking Azure, using the same exact
+    # definition checks as postdown. Unrecorded definitions stay untouched.
+    $protection=@{clientIds=@();objectIds=@()}
+    foreach ($record in @($journal.records | Where-Object { $_.kind -ceq 'AdoPipeline' -and $_.state -cne 'deleted' })) {
+      $target=Get-MaesterCleanupTarget $record $journal $protection
+      if ($target.action -cne 'Delete') { throw 'The owned Azure DevOps pipeline could not be verified before down. Reconcile the exact definition before retrying.' }
+    }
     $infraPath=Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1'
     if (-not (Test-Path -LiteralPath $infraPath)) { throw 'Infrastructure ownership receipt verification is unavailable; refusing azd down.' }
     Import-Module $infraPath -ErrorAction Stop
@@ -891,11 +898,12 @@ function Invoke-MaesterAzureDevOpsPreDownCleanup {
 
 function Resolve-MaesterCleanupBinding {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$SolutionName, [Parameter(Mandatory)][string]$TenantId, [Parameter(Mandatory)][string]$SubscriptionId)
+  param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$SolutionName, [Parameter(Mandatory)][string]$TenantId, [Parameter(Mandatory)][string]$SubscriptionId, [guid]$InfrastructureOwnershipId = [guid]::Empty)
   if ($EnvironmentName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' -or $SolutionName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw 'Explicit valid environment and solution names are required to resolve a cleanup binding.' }
   foreach ($id in @($TenantId,$SubscriptionId)) { $guid=[guid]::Empty; if (-not [guid]::TryParse($id,[ref]$guid) -or $guid -eq [guid]::Empty) { throw 'Explicit nonempty selected tenant and subscription GUIDs are required.' } }
   $root=[IO.Path]::GetFullPath($ProjectRoot)
   $path=Join-Path $root ".azure/$EnvironmentName/maester-setup-ownership.json"
+  if ($InfrastructureOwnershipId -ne [guid]::Empty) { $path += ".$($InfrastructureOwnershipId.ToString('N'))" }
   $ancestor=$path
   while ($ancestor) {
     try { $attributes=[IO.File]::GetAttributes($ancestor) } catch [IO.FileNotFoundException] { $attributes=$null } catch [IO.DirectoryNotFoundException] { $attributes=$null }
@@ -909,6 +917,9 @@ function Resolve-MaesterCleanupBinding {
   $binding=Get-MaesterCleanupField $untrusted 'binding'
   foreach ($anchor in @{environmentName=$EnvironmentName;solutionName=$SolutionName;tenantId=([guid]$TenantId).ToString();subscriptionId=([guid]$SubscriptionId).ToString()}.GetEnumerator()) {
     Assert-MaesterCleanupEqual (Get-MaesterCleanupField $binding $anchor.Key) $anchor.Value "selected $($anchor.Key) binding" -CaseSensitive
+  }
+  if ($InfrastructureOwnershipId -ne [guid]::Empty) {
+    Assert-MaesterCleanupEqual (Get-MaesterCleanupField $binding 'infrastructureOwnershipId') $InfrastructureOwnershipId.ToString() 'selected generation binding' -CaseSensitive
   }
   # Opening the canonical core rejects duplicates, unsafe metadata, forged schema,
   # mismatched immutable anchors, oversized files and races with lifecycle writers.

@@ -28,7 +28,7 @@ class MaesterOwnershipJournalSession : System.IDisposable {
 $script:JournalMaximumBytes = 2MB
 $script:JournalMaximumRecords = 512
 $script:JournalBindingFields = @('environmentName', 'tenantId', 'subscriptionId', 'solutionName', 'resourceGroupId', 'setupClientId')
-$script:JournalOptionalBindingFields = @('runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
+$script:JournalOptionalBindingFields = @('infrastructureOwnershipId', 'runtimeResourceId', 'runtimePrincipalId', 'adoOrganizationUrl', 'adoProjectId', 'organizationName', 'organizationId', 'projectName', 'projectId')
 $script:JournalKindContracts = @{
   GraphAppRoleAssignment = @{ expected = @('principalId', 'resourceId', 'appRoleId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
   DirectoryRoleAssignment = @{ expected = @('principalId', 'roleDefinitionId', 'directoryScopeId'); ids = @('assignmentId'); ownership = 'Created'; values = @() }
@@ -43,9 +43,9 @@ $script:JournalKindContracts = @{
   WebAppAuthConfiguration = @{ expected = @('webAppResourceId', 'appId'); ids = @('webAppResourceId'); ownership = 'Mutation'; values = @('enabled', 'issuer', 'allowedAudiences', 'allowedGroups', 'excludedPaths', 'requireAuthentication', 'requireHttps', 'unauthenticatedClientAction', 'defaultProvider', 'tokenStoreEnabled', 'clientId') }
   AdoRepository = @{ expected = @('organizationId', 'projectId'); ids = @('repositoryId'); ownership = 'Created'; values = @() }
   AdoServiceConnection = @{ expected = @('organizationId', 'projectId'); ids = @('serviceConnectionId'); ownership = 'Created'; values = @() }
-  AdoServiceConnectionBinding = @{ expected = @('organizationId', 'projectId', 'serviceConnectionId', 'applicationObjectId', 'appId'); ids = @('serviceConnectionId'); ownership = 'Mutation'; values = @('appId', 'scope', 'isDraft', 'isReady', 'issuer', 'subject') }
+  AdoServiceConnectionBinding = @{ expected = @('organizationId', 'projectId', 'serviceConnectionId', 'applicationObjectId', 'appId'); ids = @('serviceConnectionId'); ownership = 'Mutation'; values = @('appId', 'scope', 'isDraft', 'isReady', 'issuer', 'subject', 'isShared', 'projectReferences') }
   AdoPipeline = @{ expected = @('organizationId', 'projectId', 'repositoryId', 'yamlPath', 'branch'); ids = @('pipelineId'); ownership = 'Created'; values = @() }
-  AdoPipelineAuthorization = @{ expected = @('organizationId', 'projectId', 'resourceType', 'resourceId'); ids = @('resourceId'); ownership = 'Mutation'; values = @('allPipelinesAuthorized', 'pipelineIds') }
+  AdoPipelineAuthorization = @{ expected = @('organizationId', 'projectId', 'resourceType', 'resourceId'); ids = @('resourceId'); ownership = 'Mutation'; values = @('allPipelinesAuthorized', 'pipelineIds', 'pipelinePermissions') }
   AdoRepositoryPublication = @{ expected = @('organizationId', 'projectId', 'repositoryId', 'branch'); ids = @('repositoryId'); ownership = 'Mutation'; values = @('commitId', 'files') }
   ResourceLock = @{ expected = @('scope', 'level'); ids = @('lockId'); ownership = 'Created'; values = @() }
 }
@@ -105,6 +105,13 @@ function Assert-MaesterJournalGuid {
   param($Value)
   if ($Value -isnot [string] -or $Value -cnotmatch '\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z' -or $Value -eq [guid]::Empty.ToString()) {
     throw 'Ownership journal requires a nonempty lowercase GUID.'
+  }
+}
+
+function Assert-MaesterJournalPipelineId {
+  param($Value)
+  if ($Value -isnot [string] -or $Value -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Value -gt [int]::MaxValue) {
+    throw 'Ownership journal requires a positive pipeline ID string.'
   }
 }
 
@@ -176,6 +183,7 @@ function Assert-MaesterJournalSession {
   $binding = ConvertFrom-Json -InputObject $Session.BindingJson -AsHashtable -DateKind String -Depth 16 -ErrorAction Stop
   Assert-MaesterJournalBinding $binding
   $expected = Join-Path $Session.Root ".azure/$($binding.environmentName)/maester-setup-ownership.json"
+  if ($binding.Contains('infrastructureOwnershipId')) { $expected += ".$(([guid]$binding.infrastructureOwnershipId).ToString('N'))" }
   if ($expected -cne $Session.JournalPath) { throw 'Ownership journal session path binding changed.' }
   Assert-MaesterJournalSafePath $Session.JournalPath
   Assert-MaesterJournalSafePath "$($Session.JournalPath).lock"
@@ -296,6 +304,10 @@ function Move-MaesterJournalCheckpoint {
 
 function Assert-MaesterJournalMetadataValue {
   param([string]$Name, $Value, $Binding, [string]$Section, [string]$Kind)
+  if ($Name -cin @('projectReferences', 'pipelinePermissions')) {
+    Assert-MaesterJournalAdoInventory $Name $Value
+    return
+  }
   # A missing provider property is different from an empty list/false value.
   # Only the allowlisted mutation value maps may represent such absence.
   if ($Section -cin @('before', 'after') -and ($null -eq $Value -or $Value -ceq '')) { return }
@@ -331,7 +343,7 @@ function Assert-MaesterJournalMetadataValue {
     return
   }
   if ($Name -cin @('pipelineId', 'pipelineRevision')) {
-    if ($Value -isnot [string] -or $Value -cnotmatch '\A[1-9][0-9]{0,9}\z' -or [long]$Value -gt [int]::MaxValue) { throw 'Ownership journal requires a positive pipeline ID string.' }
+    Assert-MaesterJournalPipelineId $Value
     return
   }
   if ($Name -ceq 'revision') {
@@ -412,6 +424,96 @@ function Assert-MaesterJournalMetadata {
   }
 }
 
+function Assert-MaesterJournalAdoInventory {
+  param([string]$Name, $Inventory)
+  if ($Inventory -isnot [System.Collections.IList] -or $Inventory.Count -gt 256) {
+    throw 'Ownership journal requires a bounded Azure DevOps inventory array.'
+  }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  foreach ($entry in $Inventory) {
+    if ($Name -ceq 'projectReferences') {
+      $digestFields = @('projectNameSha256', 'nameSha256', 'descriptionSha256')
+      $fields = @('projectId') + $digestFields
+      Assert-MaesterJournalFields $entry $fields $fields 'endpoint project reference'
+      Assert-MaesterJournalGuid $entry.projectId
+      $id = $entry.projectId
+      foreach ($field in $digestFields) {
+        if ($null -eq $entry[$field]) { continue }
+        if ($entry[$field] -isnot [string] -or $entry[$field] -cnotmatch '\A[0-9a-f]{64}\z') {
+          throw 'Ownership journal endpoint project reference text must be represented by a SHA256 digest or explicit null.'
+        }
+      }
+    } else {
+      $fields = @('pipelineId', 'authorized')
+      Assert-MaesterJournalFields $entry $fields $fields 'pipeline permission'
+      Assert-MaesterJournalPipelineId $entry.pipelineId
+      if ($entry.authorized -isnot [bool]) { throw 'Ownership journal requires a Boolean pipeline permission.' }
+      $id = $entry.pipelineId
+    }
+    if (-not $seen.Add($id)) { throw 'Ownership journal Azure DevOps inventory contains a duplicate identity.' }
+  }
+}
+
+function Get-MaesterJournalAdoInventoryField {
+  param([string]$Kind)
+  switch -CaseSensitive ($Kind) {
+    'AdoServiceConnectionBinding' { 'projectReferences' }
+    'AdoPipelineAuthorization' { 'pipelinePermissions' }
+  }
+}
+
+function Assert-MaesterJournalAdoInventoryReceipt {
+  param($Record, $Binding)
+  $field = Get-MaesterJournalAdoInventoryField $Record.kind
+  if (-not $field) { return }
+  if (-not ($Record.before.Contains($field) -or $Record.after.Contains($field))) {
+    if ($Record.kind -ceq 'AdoServiceConnectionBinding' -and ($Record.before.Contains('isShared') -or $Record.after.Contains('isShared'))) {
+      throw 'Ownership journal shared endpoint metadata requires complete project reference inventories.'
+    }
+    return
+  }
+  if (-not ($Binding.Contains('adoOrganizationUrl') -and $Binding.Contains('organizationId') -and ($Binding.Contains('adoProjectId') -or $Binding.Contains('projectId')))) {
+    throw 'Ownership journal Azure DevOps inventories require an immutable organization URL, organization ID, and project ID binding.'
+  }
+  foreach ($snapshot in @($Record.before, $Record.after)) {
+    if (-not $snapshot.Contains($field)) { throw 'Ownership journal requires paired Azure DevOps inventories.' }
+    if ($field -ceq 'projectReferences') {
+      $required = @('appId', 'scope', 'isDraft', 'isReady', 'issuer', 'subject', 'isShared', $field)
+      Assert-MaesterJournalFields $snapshot $required $required 'endpoint binding snapshot'
+      foreach ($flag in @('isDraft', 'isReady', 'isShared')) {
+        if ($snapshot[$flag] -isnot [bool]) { throw 'Ownership journal endpoint binding snapshot requires Boolean status flags.' }
+      }
+      if ($Record.expected.projectId -cnotin @($snapshot.projectReferences | ForEach-Object { $_.projectId })) {
+        throw 'Ownership journal endpoint binding snapshot must contain the exact target project reference.'
+      }
+    } else {
+      if (-not $snapshot.Contains('allPipelinesAuthorized') -or $snapshot.allPipelinesAuthorized -isnot [bool]) {
+        throw 'Ownership journal pipeline inventory requires a Boolean all-pipelines authorization.'
+      }
+      if ($snapshot.Contains('pipelineIds')) {
+        $authorized = @($snapshot.pipelinePermissions | Where-Object authorized | ForEach-Object { $_.pipelineId })
+        $legacy = $snapshot.pipelineIds
+        if ($legacy -isnot [System.Collections.IList] -or $legacy.Count -ne $authorized.Count -or
+            @($legacy | Select-Object -Unique).Count -ne $legacy.Count -or @($legacy | Where-Object { $_ -cnotin $authorized }).Count) {
+          throw 'Ownership journal pipeline IDs disagree with the complete permission inventory.'
+        }
+      }
+    }
+  }
+  if ($field -ceq 'projectReferences' -and $Record.after.appId -cne $Record.expected.appId) {
+    throw 'Ownership journal endpoint after snapshot must match the exact expected application ID.'
+  }
+}
+
+function ConvertTo-MaesterJournalAdoSnapshotJson {
+  param($Snapshot, [string]$Field)
+  $copy = Copy-MaesterJournalInput $Snapshot
+  $identity = if ($Field -ceq 'projectReferences') { 'projectId' } else { 'pipelineId' }
+  $copy[$Field] = @($copy[$Field] | Sort-Object -Property $identity -CaseSensitive)
+  if ($copy.Contains('pipelineIds')) { $copy.pipelineIds = @($copy.pipelineIds | Sort-Object -CaseSensitive) }
+  return (ConvertTo-MaesterJournalCanonicalJson $copy)
+}
+
 function Assert-MaesterJournalDocument {
   param($Journal, $Binding)
   Assert-MaesterJournalFields $Journal @('schemaVersion', 'binding', 'records') @('schemaVersion', 'binding', 'records') 'document'
@@ -467,6 +569,7 @@ function Assert-MaesterJournalDocument {
     }
     Assert-MaesterJournalMetadata $record.before $contract.values @() $Binding 'before' $record.kind
     Assert-MaesterJournalMetadata $record.after $contract.values @() $Binding 'after' $record.kind
+    Assert-MaesterJournalAdoInventoryReceipt $record $Binding
     if ($null -ne $record.coveredByOperationId) {
       Assert-MaesterJournalGuid $record.coveredByOperationId
       if ($record.ownership -cne 'Mutation') { throw 'Only mutations may be covered by an owned parent operation.' }
@@ -561,7 +664,6 @@ function Open-MaesterOwnershipJournal {
   Assert-MaesterJournalSafePath $root
   $path = Join-Path $root ".azure/$($bindingCopy.environmentName)/maester-setup-ownership.json"
   Assert-MaesterJournalSafePath $path
-  if ($RequireExisting -and -not [IO.File]::Exists($path)) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
   [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
   Assert-MaesterJournalSafePath $path
   $lockPath = "$path.lock"
@@ -575,17 +677,49 @@ function Open-MaesterOwnershipJournal {
       Start-Sleep -Milliseconds ([Math]::Min(50, [Math]::Max(1, $LockTimeoutMilliseconds - $watch.ElapsedMilliseconds)))
     }
   } while ($null -eq $lock)
-  $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
+  $session = $null
   try {
-    $generationPath = Join-Path ([IO.Path]::GetDirectoryName($path)) 'maester-infrastructure-ownership.json.generation'
+    $directory = [IO.Path]::GetDirectoryName($path)
+    $infrastructurePath = Join-Path $directory 'maester-infrastructure-ownership.json'
+    $generationPath = "$infrastructurePath.generation"
     Assert-MaesterJournalSafePath $generationPath
-    if (Test-Path -LiteralPath $generationPath) { throw 'Legacy ownership journal binding cannot open a switched infrastructure generation.' }
+    Assert-MaesterJournalSafePath "$infrastructurePath.terminal"
+    if (Test-Path -LiteralPath $generationPath) {
+      if (-not $bindingCopy.Contains('infrastructureOwnershipId')) { throw 'Legacy ownership journal binding cannot open a switched infrastructure generation.' }
+      $infra = Import-Module (Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1') -PassThru -ErrorAction Stop
+      $generation = & $infra {
+        param($Root,$Binding,[bool]$Setup)
+        $context = @{ root = $Root; binding = [ordered]@{
+          environmentName = $Binding.environmentName; solutionName = $Binding.solutionName
+          tenantId = $Binding.tenantId; subscriptionId = $Binding.subscriptionId; resourceGroupId = $Binding.resourceGroupId
+        } }
+        $active = Resolve-MaesterInfrastructureGeneration $context
+        $receipt = Read-MaesterInfrastructureReceipt $active
+        if (-not $receipt -or $receipt.state -cne 'Ready' -or -not $receipt.externalSetupStarted -or
+            $receipt.ownershipId -cne $Binding.infrastructureOwnershipId) { throw 'The setup journal does not bind the current ready infrastructure generation.' }
+        if ($Binding.Contains('runtimeResourceId') -ne $Binding.Contains('runtimePrincipalId')) { throw 'Generation-aware runtime binding requires both the resource and principal IDs.' }
+        if ($Binding.Contains('runtimeResourceId')) {
+          Assert-MaesterGenerationRuntime $context $receipt $Binding.runtimeResourceId $Binding.runtimePrincipalId -VerifyLive:$Setup
+        }
+        $active.generation.generationId
+      } $root $bindingCopy (-not $RequireExisting)
+      $path += ".$generation"
+      $infrastructurePath += ".$generation"
+      Assert-MaesterJournalSafePath "$infrastructurePath.terminal"
+    } elseif ($bindingCopy.Contains('infrastructureOwnershipId')) {
+      throw 'A generation binding requires an active infrastructure generation checkpoint.'
+    }
+    if (Test-Path -LiteralPath "$infrastructurePath.terminal") { throw 'The selected ownership generation is completed down.' }
+    $session = [MaesterOwnershipJournalSession]::new($lock, $root, $path, (ConvertTo-MaesterJournalCanonicalJson $bindingCopy))
     Assert-MaesterJournalSession $session | Out-Null
     if ([IO.File]::Exists($path)) { Read-MaesterJournalFile $session | Out-Null }
-    elseif ($RequireExisting) { throw 'Ownership journal disappeared while opening its lifecycle lock.' }
+    elseif ($RequireExisting) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
     else { Write-MaesterJournalFile $session @{ schemaVersion = '1.0'; binding = $bindingCopy; records = @() } }
     return $session
-  } catch { $session.Dispose(); throw }
+  } catch {
+    if ($session) { $session.Dispose() } else { $lock.Dispose() }
+    throw
+  }
 }
 
 function Get-MaesterOwnershipJournal {
@@ -669,6 +803,20 @@ function Complete-MaesterOwnedOperation {
   if ($matchingRecords.Count -ne 1) { throw 'Ownership operation was not found.' }
   $record = $matchingRecords[0]
   $ids = Copy-MaesterJournalInput $ExactIds
+  $field = Get-MaesterJournalAdoInventoryField $record.kind
+  if ($field -and $record.after.Contains($field)) {
+    if ($null -eq $After -or -not $After.Contains($field)) {
+      throw 'An Azure DevOps inventory acknowledgement requires explicit observed after values.'
+    }
+    Assert-MaesterJournalAdoInventory $field $After[$field]
+    $planned = ConvertTo-MaesterJournalAdoSnapshotJson $record.after $field
+    $observed = ConvertTo-MaesterJournalAdoSnapshotJson $After $field
+    if (-not [string]::Equals($planned, $observed, [StringComparison]::Ordinal)) {
+      throw 'Observed Azure DevOps inventory differs from the planned after snapshot.'
+    }
+    # Keep the original ordering and representation when acknowledging the same set.
+    $After = $record.after
+  }
   if ($record.state -ceq 'applied') {
     if ($record.kind -ceq 'AdoRepositoryPublication' -and (ConvertTo-MaesterJournalCanonicalJson $record.exactIds) -cne (ConvertTo-MaesterJournalCanonicalJson $ids)) { throw 'An applied repository publication receipt cannot be replaced or enriched; append an explicit successor instead.' }
     foreach ($key in $record.exactIds.Keys) {
