@@ -18,7 +18,8 @@ Describe 'Maester explicit target boundaries (offline)' {
         }
         if ($global:MaesterTargetTest.ReadFailure) { $global:LASTEXITCODE = 1; return '' }
         if ($global:MaesterTargetTest.Malformed) { return '{invalid' }
-        return ($global:MaesterTargetTest.Metadata | ConvertTo-Json -Compress)
+        if ($global:MaesterTargetTest.ContainsKey('RawMetadata')) { return $global:MaesterTargetTest.RawMetadata }
+        return (ConvertTo-Json -InputObject $global:MaesterTargetTest.Metadata -Compress)
       }
       if ($arguments[0] -eq 'account' -and $arguments[1] -eq 'get-access-token') {
         if ('--tenant' -notin $arguments -and '--subscription' -notin $arguments) { throw 'Unscoped token request.' }
@@ -44,7 +45,8 @@ Describe 'Maester explicit target boundaries (offline)' {
         $invocation = $args -join ' '
         $global:MaesterTargetTest.AzdReads.Add($invocation)
         if ($invocation -cne 'env get-values -e target --output json') { throw 'Unexpected mutable or differently named azd selection.' }
-        return ($global:MaesterTargetTest.AzdValues | ConvertTo-Json -Compress)
+        if ($global:MaesterTargetTest.ContainsKey('RawAzdValues')) { return $global:MaesterTargetTest.RawAzdValues }
+        return (ConvertTo-Json -InputObject $global:MaesterTargetTest.AzdValues -Compress)
       }
       if ($args[0] -eq 'env' -and $args[1] -eq 'set') { $global:MaesterTargetTest.AzdValues[[string]$args[2]] = [string]$args[3]; return }
       throw "Unexpected azd command: $($args -join ' ')"
@@ -126,6 +128,33 @@ Describe 'Maester explicit target boundaries (offline)' {
     $global:MaesterTargetTest.Creates | Should -Be 0
   }
 
+  It 'rejects ignorable characters in the ARM <field> discriminator before any create' -ForEach @(
+    @{ field = 'subscriptionId' }, @{ field = 'id' }, @{ field = 'state' }
+  ) {
+    $global:MaesterTargetTest.Metadata[$field] += [char]0x00AD
+    { Invoke-MaesterPreUp @hookParameters } | Should -Throw
+    $global:MaesterTargetTest.Creates | Should -Be 0
+  }
+
+  It 'preserves ordinal case-insensitive matching for subscription resource IDs' {
+    $global:MaesterTargetTest.Metadata.id = $global:MaesterTargetTest.Metadata.id.ToUpperInvariant()
+    (Get-AzCliSubscriptionContext -SubscriptionId $global:MaesterTargetTest.Subscription).state | Should -BeExactly 'Enabled'
+  }
+
+  It 'rejects conflicting duplicate ARM state before any create' {
+    $metadata = ConvertTo-Json -InputObject $global:MaesterTargetTest.Metadata -Compress
+    $global:MaesterTargetTest.RawMetadata = '{"st\u0061te":"Disabled",' + $metadata.Substring(1)
+    { Invoke-MaesterPreUp @hookParameters } | Should -Throw '*Invalid ARM metadata*'
+    $global:MaesterTargetTest.Creates | Should -Be 0
+  }
+
+  It 'rejects a conflicting duplicate named azd environment before any ARM request' {
+    $values = ConvertTo-Json -InputObject $global:MaesterTargetTest.AzdValues -Compress
+    $global:MaesterTargetTest.RawAzdValues = '{"AZURE_ENV_NAME":"foreign",' + $values.Substring(1)
+    { Invoke-MaesterPreUp @hookParameters } | Should -Throw '*selected azd environment response is malformed*'
+    $global:MaesterTargetTest.Calls.Count | Should -Be 0
+  }
+
   It 'rejects missing or invalid expected context without invoking Azure' -ForEach @(
     @{ field = 'AZURE_TENANT_ID'; value = '' }
     @{ field = 'AZURE_TENANT_ID'; value = 'invalid' }
@@ -143,6 +172,31 @@ Describe 'Maester explicit target boundaries (offline)' {
     $context.tenantId | Should -Be $global:MaesterTargetTest.Tenant
     $context.name | Should -Be 'Selected subscription'
     $context.state | Should -Be 'Enabled'
+  }
+
+  It 'rejects singleton ARM arrays in <field>' -ForEach @(
+    @{ field='root' }, @{ field='id' }, @{ field='subscriptionId' }, @{ field='tenantId' }, @{ field='displayName' }, @{ field='state' }
+  ) {
+    if ($field -eq 'root') { $global:MaesterTargetTest.Metadata = @($global:MaesterTargetTest.Metadata) }
+    else { $global:MaesterTargetTest.Metadata[$field] = @($global:MaesterTargetTest.Metadata[$field]) }
+    { Get-AzCliSubscriptionContext -SubscriptionId $global:MaesterTargetTest.Subscription } | Should -Throw
+    $global:MaesterTargetTest.Calls.Count | Should -Be 1
+  }
+
+  It 'rejects singleton azd arrays in <field> before a provider read' -ForEach @(
+    @{ field='root' }, @{ field='AZURE_ENV_NAME' }, @{ field='AZURE_SUBSCRIPTION_ID' }, @{ field='AZURE_TENANT_ID' },
+    @{ field='AZURE_LOCATION' }, @{ field='AZURE_RESOURCE_GROUP' }
+  ) {
+    if ($field -eq 'root') { $global:MaesterTargetTest.AzdValues = @($global:MaesterTargetTest.AzdValues) }
+    else { $global:MaesterTargetTest.AzdValues[$field] = @($global:MaesterTargetTest.AzdValues[$field]) }
+    { Resolve-MaesterInfrastructureContext @hookParameters } | Should -Throw
+    $global:MaesterTargetTest.Calls.Count | Should -Be 0
+  }
+
+  It 'keeps the default for a missing or empty scalar group' -ForEach @(@{ missing=$true }, @{ missing=$false }) {
+    if ($missing) { $global:MaesterTargetTest.AzdValues.Remove('AZURE_RESOURCE_GROUP') }
+    else { $global:MaesterTargetTest.AzdValues.AZURE_RESOURCE_GROUP = '' }
+    (Resolve-MaesterInfrastructureContext @hookParameters).resourceGroupName | Should -BeExactly 'rg-target'
   }
 
   It 'requests the Outlook token with the selected tenant and connects without interactive fallback' {

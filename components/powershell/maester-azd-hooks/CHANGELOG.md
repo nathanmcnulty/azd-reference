@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.0 - 2026-12-21
+
+- Verify exact absence of terminal journaled ARM locks and role assignments at owned scopes before completed-down reset. Reject ambiguous JSON and non-scalar ARM subscription and azd environment identity fields.
+
 ## 4.3.3 - 2026-12-21
 
 - Persist the exact Azure DevOps pipeline DELETE acknowledgement before absence verification so PostDown can resume without repeating a DELETE. Keep first-time 404 and interrupted acknowledgements blocked for reconciliation.
