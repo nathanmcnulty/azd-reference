@@ -10,6 +10,9 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $InventoryDirectory,
 
+    [ValidateNotNullOrEmpty()]
+    [string] $LifecycleEvidencePath,
+
     [switch] $AsJson
 )
 
@@ -198,6 +201,78 @@ function Get-InventoryResult {
     }
     catch {
         return [pscustomobject]@{ status = 'failed'; data = @(); finding = "inventoryInvalid:$Kind" }
+    }
+}
+
+function Read-LifecycleEvidence {
+    param([string] $Path, [string] $TenantId, [string[]] $SubscriptionIds)
+
+    $byGroup = @{}
+    foreach ($entry in (Read-InventoryArray -Path $Path)) {
+        $groupId = Get-PropertyValue -InputObject $entry -Names @('resourceGroupId')
+        if ($groupId -isnot [string] -or $groupId -notmatch '^/subscriptions/([0-9a-f-]{36})/resourceGroups/[a-z0-9._()-]+$' -or
+            $Matches[1] -notin $SubscriptionIds -or $entry.tenantId -isnot [string] -or $entry.tenantId -ine $TenantId -or
+            $entry.version -isnot [string] -or $entry.version -cne '1') {
+            throw 'Lifecycle evidence must use the expected tenant and a declared resource-group scope.'
+        }
+        if ($byGroup.ContainsKey($groupId)) { throw 'Lifecycle evidence repeats a resource group.' }
+        $operationId = [guid]::Empty
+        $observedAt = [datetimeoffset]::MinValue
+        if (-not [guid]::TryParseExact($entry.operationId, 'D', [ref] $operationId) -or $operationId -eq [guid]::Empty -or
+            $entry.observedAtUtc -isnot [string] -or $entry.observedAtUtc -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z$' -or
+            -not [datetimeoffset]::TryParse($entry.observedAtUtc, [ref] $observedAt) -or $observedAt -gt [datetimeoffset]::UtcNow -or
+            ($null -ne $entry.sourceRevision -and ($entry.sourceRevision -isnot [string] -or $entry.sourceRevision -notmatch '^[0-9a-f]{40}$')) -or
+            $entry.provisioningStatus -cnotin @('failed', 'canceled', 'succeeded', 'unknown') -or
+            $entry.processStatus -cnotin @('failed', 'interrupted', 'succeeded', 'unknown') -or
+            $entry.lockInventoryStatus -cnotin @('complete', 'unknown')) {
+            throw 'Lifecycle evidence contains an invalid operation, source revision, timestamp or status.'
+        }
+        if ($entry.lockInventoryStatus -ceq 'complete') {
+            if ($entry.locks -isnot [array]) { throw 'Complete lock evidence requires a JSON array.' }
+            $seenLocks = @{}
+            $scopePattern = '^' + [regex]::Escape($groupId) + '(?:/providers/[a-z0-9.]+(?:/[a-z0-9._()-]+/[a-z0-9._()-]+){1,16})?/providers/Microsoft\.Authorization/locks/[a-z0-9._()-]+$'
+            foreach ($lock in $entry.locks) {
+                if ($lock.id -isnot [string] -or $lock.id.Length -gt 2048 -or $lock.id -notmatch $scopePattern -or $seenLocks.ContainsKey($lock.id) -or
+                    $lock.level -cnotin @('CanNotDelete', 'ReadOnly')) {
+                    throw 'Lock evidence contains a duplicate, invalid or out-of-scope lock.'
+                }
+                $seenLocks[$lock.id] = $true
+            }
+        }
+        elseif ($null -ne $entry.locks) { throw 'Unknown lock coverage requires a null lock inventory.' }
+        $byGroup[$groupId] = $entry
+    }
+    return $byGroup
+}
+
+function Get-LifecycleEvidenceStatus {
+    param($Entry, [string] $SourceRevision, [string] $Presence)
+
+    if ($null -eq $Entry) {
+        return [ordered]@{ disposition = 'unknown'; lockInventoryStatus = 'unknown'; lockCount = $null }
+    }
+    $sourceStatus = if (-not $Entry.sourceRevision -or $SourceRevision -notmatch '^[0-9a-f]{40}$') { 'unknown' }
+    elseif ($Entry.sourceRevision -ieq $SourceRevision) { 'matchesRegistry' }
+    else { 'differsFromRegistry' }
+    $lockCount = if ($Entry.lockInventoryStatus -ceq 'complete') { $Entry.locks.Count } else { $null }
+    $lockStatus = $Entry.lockInventoryStatus
+    if ($Presence -eq 'missing' -and $lockCount -gt 0) {
+        $lockStatus = 'conflicting'
+        $lockCount = $null
+    }
+    $disposition = if ($Entry.provisioningStatus -cin @('failed', 'canceled') -or $Entry.processStatus -cin @('failed', 'interrupted')) {
+        'ownershipReviewRequired'
+    }
+    else { 'notQualified' }
+    return [ordered]@{
+        operationId = $Entry.operationId
+        observedAtUtc = $Entry.observedAtUtc
+        sourceStatus = $sourceStatus
+        provisioningStatus = $Entry.provisioningStatus
+        processStatus = $Entry.processStatus
+        disposition = $disposition
+        lockInventoryStatus = $lockStatus
+        lockCount = $lockCount
     }
 }
 
@@ -505,6 +580,10 @@ $unmappedResources = [System.Collections.Generic.List[object]]::new()
 $trackedResourceCount = 0
 $untrackedResourceCount = 0
 $unknownCoverage = $false
+$lifecycleByGroup = if ($LifecycleEvidencePath) {
+    try { Read-LifecycleEvidence -Path $LifecycleEvidencePath -TenantId $registry.tenantId -SubscriptionIds $subscriptionIds }
+    catch { throw 'The lifecycle evidence is invalid or cannot be read for the selected registry.' }
+}
 
 foreach ($solution in @($registry.solutions)) {
     $environmentReports = [System.Collections.Generic.List[object]]::new()
@@ -562,6 +641,17 @@ foreach ($solution in @($registry.solutions)) {
             tagDrift = $tagDrift
         }
         if ($null -ne $provenance) { $environmentReport.provenance = $provenance }
+        if ($LifecycleEvidencePath -and $subscriptionKnown -and $expectedResourceGroup) {
+            $groupId = "/subscriptions/$subscriptionId/resourceGroups/$expectedResourceGroup"
+            $evidence = $lifecycleByGroup[$groupId]
+            if ($evidence -and ($evidence.solutionId -isnot [string] -or $evidence.solutionId -cne $solution.id -or
+                $evidence.environmentName -isnot [string] -or $evidence.environmentName -cne $environment.name)) {
+                throw 'Lifecycle evidence does not match the registry solution and environment.'
+            }
+            $validatedEvidence = if ($inventory.accountStatus -eq 'validated') { $evidence } else { $null }
+            $environmentReport.lifecycleEvidence = Get-LifecycleEvidenceStatus -Entry $validatedEvidence -SourceRevision $environment.sourceRevision -Presence $presence
+            $lifecycleByGroup.Remove($groupId)
+        }
         $environmentReports.Add([pscustomobject] $environmentReport)
     }
     $solutionReports.Add([pscustomobject] [ordered]@{
@@ -572,6 +662,10 @@ foreach ($solution in @($registry.solutions)) {
             deployableKind = if ($solution.PSObject.Properties.Name -contains 'deployableKind') { [string] $solution.deployableKind } else { $null }
             environments = @($environmentReports)
         })
+}
+
+if ($LifecycleEvidencePath -and $lifecycleByGroup.Count) {
+    throw 'Lifecycle evidence contains a resource group without an exact registry mapping.'
 }
 
 foreach ($subscriptionId in $subscriptionIds) {
