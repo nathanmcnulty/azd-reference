@@ -227,12 +227,12 @@ function Get-MaesterOwnedCleanupScopes {
 }
 
 function Initialize-MaesterCleanupGraph {
-  param($Journal, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement)
+  param($Journal, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement, [switch]$RecoveryReadOnly)
   $binding = $Journal.binding
   $ambientClient = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { [string](Get-MaesterCleanupField (Get-MgContext) 'ClientId') } else { '' }
   $currentClient = if ($env:MAESTER_SETUP_CLIENT_ID) { $env:MAESTER_SETUP_CLIENT_ID } else { $binding.setupClientId }
-  $selectedScopes=@(Get-MaesterCleanupScopes $Journal)
-  Write-Host "Postdown selected delegated Graph scopes (Process context): $($selectedScopes -join ', ')"
+  $selectedScopes = if ($RecoveryReadOnly) { @('Application.Read.All','Directory.Read.All') } else { @(Get-MaesterCleanupScopes $Journal) }
+  if (-not $RecoveryReadOnly) { Write-Host "Postdown selected delegated Graph scopes (Process context): $($selectedScopes -join ', ')" }
   Assert-GraphAccess -TenantId $binding.tenantId -ClientId $currentClient -ExpectedAccount $env:MAESTER_SETUP_ACCOUNT -Scopes $selectedScopes -AllowInteractive:$AllowInteractiveGraphLogin -AllowContextReplacement:$AllowGraphContextReplacement
   $clients = @($binding.setupClientId, $currentClient, $ambientClient | Where-Object { $_ } | Sort-Object -Unique)
   $protectedIds = @()
@@ -802,6 +802,64 @@ function Invoke-MaesterOwnedCleanupPostDown {
   } finally { if ($null -ne $session) { $session.Dispose() } }
 }
 
+function Get-MaesterExternalRecoveryReview {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$ProjectRoot,
+    [Parameter(Mandatory)][Collections.IDictionary]$Binding
+  )
+
+  $session = Open-MaesterOwnershipJournal -ProjectRoot $ProjectRoot -Binding $Binding -RequireExisting
+  try {
+    $journal = Get-MaesterOwnershipJournal -Session $session
+    $snapshotHash = (Get-FileHash -LiteralPath $session.JournalPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $result = [ordered]@{
+      Status = 'Blocked'
+      JournalSnapshotSha256 = $snapshotHash
+      UnreviewedRecordCount = 0
+      Observations = @()
+    }
+    $graphKinds = @('EntraApplication','EntraServicePrincipal')
+    $reviewable = @($journal.records | Where-Object {
+      $_.state -cin @('applied','deleted') -and $_.ownership -ceq 'Created' -and
+      $_.kind -cin ($graphKinds + 'AdoRepository')
+    })
+    $result.UnreviewedRecordCount = $journal.records.Count - $reviewable.Count
+    if (-not $reviewable.Count) { return [pscustomobject]$result }
+
+    Get-AzCliSubscriptionContext -SubscriptionId $journal.binding.subscriptionId -TenantId $journal.binding.tenantId | Out-Null
+    $graphProtection = $null
+    if (@($reviewable | Where-Object { $_.kind -cin $graphKinds }).Count) {
+      try { $graphProtection = Initialize-MaesterCleanupGraph $journal -RecoveryReadOnly }
+      catch { $graphProtection = $null }
+    }
+    $result.Observations = @(foreach ($record in $reviewable) {
+      $protection = if ($record.kind -cin $graphKinds) { $graphProtection } else { @{clientIds=@();objectIds=@()} }
+      $observation = 'Unresolved'
+      if ($null -ne $protection) {
+        try {
+          $target = Get-MaesterCleanupTarget $record $journal $protection
+          $observation = switch -CaseSensitive ($target.action) {
+            AlreadyAbsent { 'NotFound' }
+            Delete { if ($record.state -ceq 'deleted') { 'PreviouslyDeletedTargetPresent' } else { 'RecordedTupleMatches' } }
+            default { 'Unresolved' }
+          }
+        } catch {
+          # Provider errors and exact targets can contain private identifiers.
+          $observation = 'Unresolved'
+        }
+      }
+      [pscustomobject]@{
+        RecordSha256 = Get-MaesterCleanupHash $record
+        Kind = $record.kind
+        State = $record.state
+        Observation = $observation
+      }
+    })
+    return [pscustomobject]$result
+  } finally { $session.Dispose() }
+}
+
 function Get-MaesterOwnedCleanupPlan {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][Collections.IDictionary]$Binding, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement)
@@ -857,4 +915,4 @@ function Test-MaesterCleanupAzureAbsent {
   return $true
 }
 
-Export-ModuleMember -Function Get-MaesterOwnedCleanupScopes,Resolve-MaesterCleanupBinding,Test-MaesterCleanupAzureAbsent,Test-MaesterOwnedCleanupPreDown,Invoke-MaesterOwnedCleanupPostDown,Get-MaesterOwnedCleanupPlan,Invoke-MaesterStandardPreDownCleanup,Invoke-MaesterAzureDevOpsPreDownCleanup
+Export-ModuleMember -Function Get-MaesterExternalRecoveryReview,Get-MaesterOwnedCleanupScopes,Resolve-MaesterCleanupBinding,Test-MaesterCleanupAzureAbsent,Test-MaesterOwnedCleanupPreDown,Invoke-MaesterOwnedCleanupPostDown,Get-MaesterOwnedCleanupPlan,Invoke-MaesterStandardPreDownCleanup,Invoke-MaesterAzureDevOpsPreDownCleanup

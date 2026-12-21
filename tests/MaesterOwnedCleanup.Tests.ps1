@@ -811,3 +811,59 @@ Describe 'Complete owned application creation baseline' {
     }
   }
 }
+
+Describe 'External ownership recovery observations' {
+  BeforeEach {
+    $fixture = New-CleanupFixture -Root (Join-Path $TestDrive ([guid]::NewGuid().ToString())) -Pending
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $fixture.Root -Binding $fixture.Binding -RequireExisting
+    try {
+      $app = Start-MaesterOwnedOperation -Session $session -Key 'runtime/app' -Kind EntraApplication -PlanHash ('a'*64) -Ownership Created -Expected @{purpose='EasyAuth';displayName='fixture'}
+      $null = Complete-MaesterOwnedOperation -Session $session -OperationId $app.operationId -ExactIds @{
+        applicationObjectId='66666666-6666-4666-8666-666666666666'
+        appId='77777777-7777-4777-8777-777777777777'
+      }
+    } finally { $session.Dispose() }
+    $journalPath = Join-Path $fixture.Root '.azure/cleanup-test/maester-setup-ownership.json'
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup {}
+    Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@();objectIds=@()} }
+    Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
+      @{StatusCode=200;Value=@{id='66666666-6666-4666-8666-666666666666';appId='77777777-7777-4777-8777-777777777777';displayName='fixture'}}
+    }
+    Mock Assert-MaesterCleanupGraphParent -ModuleName Maester-PreDownCleanup {}
+  }
+
+  It 'reads the exact object and preserves the journal including unresolved operations' {
+    $before = (Get-FileHash -LiteralPath $journalPath).Hash
+    $result = Get-MaesterExternalRecoveryReview -ProjectRoot $fixture.Root -Binding $fixture.Binding
+    $result.Status | Should -BeExactly 'Blocked'
+    $result.JournalSnapshotSha256 | Should -BeExactly $before.ToLowerInvariant()
+    $result.UnreviewedRecordCount | Should -Be 1
+    $result.Observations.Count | Should -Be 1
+    $result.Observations[0].RecordSha256 | Should -Match '^[0-9a-f]{64}$'
+    $result.Observations[0].Observation | Should -BeExactly 'RecordedTupleMatches'
+    (Get-FileHash -LiteralPath $journalPath).Hash | Should -BeExactly $before
+    Should -Invoke Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $RecoveryReadOnly -and -not $AllowInteractiveGraphLogin -and -not $AllowGraphContextReplacement
+    }
+    Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $Path.StartsWith('/v1.0/applications/66666666-6666-4666-8666-666666666666?$select=', [StringComparison]::Ordinal)
+    }
+    Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -cne 'GET' }
+  }
+
+  It 'preserves a protected setup identity without requesting its mutation tuple' {
+    Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup {
+      @{clientIds=@('77777777-7777-4777-8777-777777777777');objectIds=@()}
+    }
+    $result = Get-MaesterExternalRecoveryReview -ProjectRoot $fixture.Root -Binding $fixture.Binding
+    $result.Observations[0].Observation | Should -BeExactly 'Unresolved'
+    Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
+  }
+
+  It 'reports a sanitized unresolved result when Graph rejects the read' {
+    Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup { throw 'Graph HTTP 403 private identifier' }
+    $result = Get-MaesterExternalRecoveryReview -ProjectRoot $fixture.Root -Binding $fixture.Binding
+    $result.Observations[0].Observation | Should -BeExactly 'Unresolved'
+    ($result | ConvertTo-Json -Depth 4) | Should -Not -Match 'private identifier|66666666'
+  }
+}
