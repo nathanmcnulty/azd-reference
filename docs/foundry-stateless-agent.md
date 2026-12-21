@@ -1,6 +1,6 @@
 # Optional stateless Foundry prompt agent
 
-`foundry-stateless-agent@0.1.3` is a source-only pilot. It uses the existing
+`foundry-stateless-agent@0.1.4` is a source-only pilot. It uses the existing
 component manifest, immutable source revision, SHA-256 lock, synchronization and
 drift checks. It is not a new deployment framework or a signed component release.
 Exchange is the first planned consumer; a generic report-advisory consumer is the
@@ -68,13 +68,22 @@ The account/project IDs and project endpoint are outputs for exact readback.
    All binding values must be strings and match exactly. Refresh setup receipts
    from earlier component versions through exact-version readback.
 
-The response request uses `agent_reference` with an explicit version on
-`/openai/v1/responses`, with `store=false`, `background=false`, `stream=false`,
-no tools and no conversation or previous-response ID. There is one synchronous
-POST, with no implicit retry. The module rejects incomplete/failed/stored/linked
+The default response request uses a versioned `agent_reference` on the project
+`/openai/v1/responses` route. Pass `-UseAgentEndpoint` to send the request to the
+named agent's `/endpoint/protocols/openai/responses?api-version=v1` route with
+the verified version in `x-agent-version-override`. The explicit override binds
+the request independently of the endpoint's default routing configuration.
+Both routes send `store=false`, `background=false`, `stream=false`, no tools
+and no conversation or previous-response ID. Each invocation sends one
+synchronous POST. The module rejects incomplete/failed/stored/linked
 responses, tool calls, refusals, unexpected output items and schema-invalid
 output. It handles reasoning items without mistaking the first output item for
-text. The caller receives the parsed result separately from its metadata receipt.
+text. The client rejects invalid UTF-8 and duplicate JSON keys and requires
+scalar protocol fields.
+The caller receives the parsed result separately from its metadata receipt.
+`agentVersion` records the requested version. `serviceAgentVersion` contains
+the matching version echoed by the service or null when no version was echoed.
+`httpStatus` records the observed HTTP status for a successful receipt.
 
 Limits are 64 KiB UTF-8 input, 32 KiB schema, 16,384 instruction characters,
 1 MiB HTTP response and 64 KiB output text. `max_output_tokens` defaults to 2,048
@@ -83,17 +92,28 @@ optional returned token-usage metadata supports consumer budget accounting.
 HTTP redirects and cookies are disabled. Tokens and raw service errors are not
 returned. Public Azure project endpoints only are supported in this pilot.
 
+When a live request fails, the sanitized terminating exception can carry
+`AzdFoundryFailureStage` and `AzdFoundryHttpStatus` in `Exception.Data`.
+The stage distinguishes an unsuccessful HTTP response, transport failure,
+cancellation, timeout, response decoding, version mismatch, response
+validation, and an unexpected runtime exception. The status is present only
+after HTTP headers were received. A 2xx status shows the HTTP exchange succeeded.
+The structured result still must pass validation.
+
 ## Authority and qualification
 
-Setup version creation/readback needs Foundry project data-plane authority;
-Azure resource Contributor alone is insufficient. Foundry User is a documented
-setup role. Foundry Agent Consumer guarantees interaction with agent endpoints;
-it is not evidence that the exact-version project Responses route has the same
-permission boundary. This pilot does not silently grant Foundry User to the
-worker to bypass a 403. Keep initial use with the explicitly authorized operator,
-or separately qualify a least-privilege runtime role and record its exact data
-actions before unattended invocation. Do not replace exact-version requests with
-a mutable active-version endpoint without a separately reviewed contract.
+Setup version creation/readback uses Foundry project data-plane authority such
+as Foundry User. The Azure RBAC path on the direct agent endpoint uses
+`Microsoft.CognitiveServices/accounts/AIServices/endpoints/interact/action` and
+a token for `https://ai.azure.com/`. Foundry Agent Consumer grants this data
+action and can be scoped to one agent. Azure applies the runtime grant at agent
+scope across the agent's available versions. The project Responses endpoint has
+its own authorization path. Qualify the selected route separately before
+unattended invocation.
+
+- [Agent endpoint authorization](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-endpoint-authorization)
+- [Agent version routing](https://learn.microsoft.com/azure/foundry/agents/how-to/configure-agent)
+- [Agent-scope role assignments](https://learn.microsoft.com/azure/foundry/concepts/rbac-foundry#agent-scope-role-assignments)
 
 Repository tests establish source behavior, HTTP payloads using mocks, manifest
 shape and exact vendoring/drift. They do not prove regional deployment, role

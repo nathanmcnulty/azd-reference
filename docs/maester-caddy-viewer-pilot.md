@@ -48,7 +48,13 @@ identifies the derived module and its pinned package, template, and executable
 script inputs. The original prototype ledger remains the record of the
 reviewed 0.1.0 files.
 
-The 0.2.1 image recipe still selects 2.2.0 by default and bundles one template.
+The 0.2.2 source pilot carries the worker recipe qualified in #204. Upgrade an
+existing 0.2.1 pilot lock using `Sync-AzdComponent.ps1 -Revision` at the reviewed
+0.2.2 source commit. Synchronization compares the managed file set and SHA-256
+hashes before updating a lock. A source revision that changes managed content
+requires a new component version.
+
+The worker recipe selects 2.2.0 by default and bundles one template.
 From the component source directory (or its exact synchronized vendor directory),
 build a worker for a Maester 2.3.0 producer with:
 

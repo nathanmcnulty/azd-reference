@@ -420,6 +420,38 @@ Describe 'Durable environment-bound Maester ownership journal' {
     (Get-MaesterOwnershipJournal $session).records[0].exactIds.pipelineRevision | Should -BeExactly '2'
   }
 
+  It 'requires an owned deleting pipeline and durably seals the original acknowledgement' {
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+    $graph = Start-MaesterOwnedOperation -Session $session @parameters
+    $null = Complete-MaesterOwnedOperation -Session $session -OperationId $graph.operationId -ExactIds @{ assignmentId = 'unrelated-role' }
+    $null = Set-MaesterOwnedOperationState -Session $session -OperationId $graph.operationId -State deleting
+    { Set-MaesterOwnedOperationState -Session $session -OperationId $graph.operationId -State deleting -DeleteStatusCode 204 } |
+      Should -Throw '*existing deleting receipt*'
+
+    $pipelineTarget = @{
+      organizationId = $expected.principalId; projectId = $expected.resourceId; repositoryId = $expected.appRoleId
+      yamlPath = '/pipelines/maester.yml'; branch = 'refs/heads/main'
+    }
+    $pipeline = Start-MaesterOwnedOperation -Session $session -Key 'pipeline-delete' -Kind AdoPipeline -PlanHash ('d' * 64) -Ownership Created -Expected $pipelineTarget
+    $null = Complete-MaesterOwnedOperation -Session $session -OperationId $pipeline.operationId -ExactIds @{ pipelineId = '42'; pipelineRevision = '3' }
+    $state = @{ Session = $session; OperationId = $pipeline.operationId }
+    { Set-MaesterOwnedOperationState @state -State deleting -DeleteStatusCode 204 } | Should -Throw '*existing deleting receipt*'
+    $null = Set-MaesterOwnedOperationState @state -State deleting
+    { Set-MaesterOwnedOperationState @state -State deleted } | Should -Throw '*without durable DELETE acknowledgement*'
+    { Set-MaesterOwnedOperationState @state -State deleting -DeleteStatusCode 404 } | Should -Throw
+    $ack = Set-MaesterOwnedOperationState @state -State deleting -DeleteStatusCode 204
+    (Set-MaesterOwnedOperationState @state -State deleting -DeleteStatusCode 204).updatedUtc | Should -BeExactly $ack.updatedUtc
+    { Set-MaesterOwnedOperationState @state -State deleting -DeleteStatusCode 200 } | Should -Throw '*cannot be replaced*'
+
+    $session.Dispose()
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding -RequireExisting
+    $state.Session = $session
+    $completed = Set-MaesterOwnedOperationState @state -State deleted
+    $completed.deleteStatusCode | Should -Be 204
+    $completed.exactIds.pipelineId | Should -BeExactly '42'
+    $completed.exactIds.pipelineRevision | Should -BeExactly '3'
+  }
+
   It 'retains optional immutable runtime and ADO anchors on reopen' {
     $binding.runtimeResourceId = "$($binding.resourceGroupId)/providers/Microsoft.Automation/automationAccounts/runtime"
     $binding.runtimePrincipalId = $expected.principalId
