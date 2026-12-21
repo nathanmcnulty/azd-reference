@@ -83,6 +83,7 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
     @{Receipt='legacy with numeric ID'; Flag=''; Id='42'}
     @{Receipt='legacy with name only'; Flag=''; Id=''}
     @{Receipt='malformed flag'; Flag='TRUE'; Id='42'}
+    @{Receipt='ordinal flag mismatch'; Flag="tr$([char]0x00ad)ue"; Id='42'}
   ) {
     $adoValues.AZDO_PIPELINE_CREATED=$Flag
     $adoValues.AZDO_PIPELINE_ID=$Id
@@ -95,6 +96,7 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
   It 'preserves a same-name definition on <Mismatch>' -ForEach @(
     @{Mismatch='foreign repository'}
     @{Mismatch='changed YAML case'}
+    @{Mismatch='ordinal YAML mismatch'}
     @{Mismatch='foreign definition ID'}
     @{Mismatch='foreign definition project'}
     @{Mismatch='foreign project lookup'}
@@ -103,6 +105,7 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
     @{Mismatch='provider denied exact read'}
     @{Mismatch='unacknowledged absence'}
     @{Mismatch='changed branch case'}
+    @{Mismatch='ordinal branch mismatch'}
     @{Mismatch='changed revision'}
     @{Mismatch='string revision in provider response'}
     @{Mismatch='missing branch receipt'}
@@ -111,6 +114,7 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
     switch ($Mismatch) {
       'foreign repository' { $adoDefinition.repository.id='44444444-4444-4444-8444-444444444444' }
       'changed YAML case' { $adoDefinition.process.yamlFilename='/pipelines/Maester.yml' }
+      'ordinal YAML mismatch' { $adoDefinition.process.yamlFilename="/pipelines/mae$([char]0x00ad)ster.yml" }
       'foreign definition ID' { $adoDefinition.id=43 }
       'foreign definition project' { $adoDefinition.project.id='44444444-4444-4444-8444-444444444444' }
       'foreign project lookup' { $script:adoProjectId='44444444-4444-4444-8444-444444444444' }
@@ -118,6 +122,7 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
       'unsafe numeric ID' { $adoValues.AZDO_PIPELINE_ID='2147483648' }
       'unacknowledged absence' { $script:adoDefinitionPresent=$false }
       'changed branch case' { $adoDefinition.repository.defaultBranch='refs/heads/Main' }
+      'ordinal branch mismatch' { $adoDefinition.repository.defaultBranch="refs/heads/ma$([char]0x00ad)in" }
       'changed revision' { $adoDefinition.revision=4 }
       'string revision in provider response' { $adoDefinition.revision='3' }
       'missing branch receipt' { $adoValues.Remove('AZDO_PIPELINE_BRANCH') }
@@ -196,9 +201,25 @@ Describe 'Legacy Azure DevOps pipeline ownership in predown' {
     Should -Invoke Invoke-AdoRest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly -ParameterFilter { $Method -ceq 'DELETE' }
   }
 
-  It 'does not accept acknowledged absence for a changed ownership tuple' {
+  It 'does not accept acknowledged absence for a changed <Field> receipt' -ForEach @(
+    @{Field='revision'}
+    @{Field='ordinal branch'}
+    @{Field='ordinal YAML path'}
+  ) {
     Invoke-MaesterAzureDevOpsPreDownCleanup
-    $adoValues.AZDO_PIPELINE_REVISION='4'
+    switch ($Field) {
+      revision { $adoValues.AZDO_PIPELINE_REVISION='4' }
+      'ordinal branch' { $adoValues.AZDO_PIPELINE_BRANCH="refs/heads/ma$([char]0x00ad)in" }
+      'ordinal YAML path' { $adoValues.AZDO_PIPELINE_YAML_PATH="/pipelines/mae$([char]0x00ad)ster.yml" }
+    }
+    { Invoke-MaesterAzureDevOpsPreDownCleanup } | Should -Throw '*checkpoint does not match*'
+    Should -Invoke Invoke-AdoRest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter { $Method -ceq 'DELETE' }
+  }
+
+  It 'requires the exact checkpoint text on restart' {
+    Invoke-MaesterAzureDevOpsPreDownCleanup
+    $original=Get-Content -LiteralPath $checkpoint -Raw
+    [IO.File]::WriteAllText($checkpoint, $original.Replace('acknowledged', "acknow$([char]0x00ad)ledged"))
     { Invoke-MaesterAzureDevOpsPreDownCleanup } | Should -Throw '*checkpoint does not match*'
     Should -Invoke Invoke-AdoRest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter { $Method -ceq 'DELETE' }
   }

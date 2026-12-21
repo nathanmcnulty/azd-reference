@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 - 2026-12-21
+
+- Compare pipeline ownership, branch, YAML and deletion checkpoints ordinally before issuing or resuming deletion. Keep the existing exact-ID and revision requirements.
+
 ## 1.0.2
 
 - Verify the recorded Azure DevOps branch and revision before deleting a pipeline definition.
