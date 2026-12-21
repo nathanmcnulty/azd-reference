@@ -63,6 +63,73 @@ compatibility markers and are reported separately. Registry rows can provide
 environment names, `unassigned` for owner and cost center, `azd` for
 portfolio, and `azd` for the compatibility marker.
 
+### Failed or interrupted provisioning
+
+A resource group can be present and report `Succeeded` while a child deployment
+failed or an azd process stopped before it recorded the inventory. Default
+`CanNotDelete` locks can survive on the resources that did provision. Record the
+process outcome, exact deployment outcome and lock observations separately.
+
+To include those observations in the existing read-only status report, pass
+`-LifecycleEvidencePath` with a private JSON array. Each version `1` entry maps
+to one exact registry solution, environment, tenant and ARM resource-group ID.
+Use scalar strings for identifiers, timestamps and status values. Use a
+canonical hyphenated operation UUID and exact status spellings. Duplicate JSON
+members and dot segments in lock IDs are rejected.
+Use the operation UUID from the bound deployment receipt when one exists.
+Keep the original operation output, provider deployment ID, exit code,
+configuration and component-lock evidence with the private receipt. The report
+uses a bounded projection of the capture, which can be formed from archived
+evidence without contacting the target again.
+
+```json
+[
+  {
+    "version": "1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "resourceGroupId": "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-example-pilot",
+    "solutionId": "example-solution",
+    "environmentName": "pilot",
+    "operationId": "44444444-4444-4444-8444-444444444444",
+    "observedAtUtc": "2026-01-01T12:00:00Z",
+    "sourceRevision": null,
+    "provisioningStatus": "unknown",
+    "processStatus": "interrupted",
+    "lockInventoryStatus": "unknown",
+    "locks": null
+  }
+]
+```
+
+Use `failed`, `canceled`, `succeeded` or `unknown` for the exact provider
+operation. Use `failed`, `interrupted`, `succeeded` or `unknown` for the process.
+Use a full source commit only when evidence binds it to that operation. A
+matching registry revision is a correlation result and carries no payload
+verification. Preserve unknown source or provider state when there is only an
+interrupted client process or a group-level status.
+
+Use `lockInventoryStatus: complete` only after a complete capture of direct
+group and descendant resource locks. Supply an array of objects with the exact
+lock `id` and `level` (`CanNotDelete` or `ReadOnly`). Record inherited locks and
+any permissions or retention limits separately in the private teardown review.
+Use `unknown` with `locks: null` for incomplete reads, including pagination or
+visibility gaps. A complete empty array reports zero direct locks at capture
+time. A positive lock count that conflicts with a missing group inventory is
+reported as `conflicting`. Lock IDs stay out of the status report.
+
+`ownershipReviewRequired` preserves failed or interrupted attempts for the
+operator. Retain the original ownership receipt, the exact invocation and the
+partial inventory. Before any proposed retry, unlock or deletion, verify the
+target binding and group incarnation, classify the exact resources and locks,
+and obtain the applicable action approval. Preserve shared or uncertain items.
+The status report grants no authority. Use the existing
+[Maester ownership recovery review](./maester-ownership-recovery-design.md)
+and [shared-restoration review](./maester-shared-restoration-design.md) for
+their respective scopes. A clean lifecycle additionally requires functional
+evidence and authoritative terminal absence or restoration. Any remaining
+protected resource needs a separate retained-operation decision with a named
+accountable owner, review date and workload and cost bounds.
+
 ## Subscription operating constraints
 
 The optional `subscriptionPolicies` array records reviewed planning

@@ -125,6 +125,170 @@ Describe 'Lab environment status' {
         $report.coverage | Should -Be 'complete'
         $report.solutions[0].environments[0].presence | Should -Be 'missing'
         $report.solutions[0].environments[0].resourceCount | Should -Be 0
+        $report.solutions[0].environments[0].PSObject.Properties.Name | Should -Not -Contain 'lifecycleEvidence'
+    }
+
+    Context 'Provisioning and residual locks' {
+        BeforeEach {
+            $script:groupId = "/subscriptions/$script:subscriptionA/resourceGroups/rg-example-pilot"
+            $script:evidencePath = Join-Path $script:caseRoot 'lifecycle.json'
+            $script:registry.solutions[0].environments[0].sourceRevision = 'a' * 40
+            $script:registry | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $script:registryPath -Encoding utf8NoBOM
+            Write-LabInventoryFixture -Groups @(@{ name = 'rg-example-pilot'; id = $script:groupId; properties = @{ provisioningState = 'Succeeded' } })
+            $script:lifecycle = [ordered]@{
+                version = '1'
+                tenantId = $script:tenant
+                resourceGroupId = $script:groupId
+                solutionId = 'example-solution'
+                environmentName = 'pilot'
+                operationId = '44444444-4444-4444-8444-444444444444'
+                observedAtUtc = '2024-01-01T01:00:00Z'
+                sourceRevision = 'a' * 40
+                provisioningStatus = 'failed'
+                processStatus = 'failed'
+                lockInventoryStatus = 'complete'
+                locks = @(
+                    @{ id = "$script:groupId/providers/Microsoft.Authorization/locks/group-lock"; level = 'CanNotDelete' }
+                    @{ id = "$script:groupId/providers/Microsoft.Storage/storageAccounts/labtest/providers/Microsoft.Authorization/locks/storage-lock"; level = 'CanNotDelete' }
+                )
+            }
+        }
+
+        It 'reports a failed deployment separately from a present Succeeded group and retains a lock count' {
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $row = $report.solutions[0].environments[0]
+            $row.presence | Should -Be 'present'
+            $row.lifecycleEvidence.provisioningStatus | Should -Be 'failed'
+            $row.lifecycleEvidence.disposition | Should -Be 'ownershipReviewRequired'
+            $row.lifecycleEvidence.sourceStatus | Should -Be 'matchesRegistry'
+            $row.lifecycleEvidence.lockCount | Should -Be 2
+            ($report | ConvertTo-Json -Depth 15) | Should -Not -Match 'storage-lock'
+        }
+
+        It 'keeps incomplete lock coverage and unknown provider outcome separate from an interrupted process' {
+            $script:lifecycle.processStatus = 'interrupted'
+            $script:lifecycle.provisioningStatus = 'unknown'
+            $script:lifecycle.sourceRevision = 'b' * 40
+            $script:lifecycle.lockInventoryStatus = 'unknown'
+            $script:lifecycle.locks = $null
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $status = $report.solutions[0].environments[0].lifecycleEvidence
+            $status.disposition | Should -Be 'ownershipReviewRequired'
+            $status.provisioningStatus | Should -Be 'unknown'
+            $status.processStatus | Should -Be 'interrupted'
+            $status.sourceStatus | Should -Be 'differsFromRegistry'
+            $status.lockInventoryStatus | Should -Be 'unknown'
+            $status.lockCount | Should -Be $null
+        }
+
+        It 'distinguishes a complete empty lock inventory from missing evidence' {
+            $script:lifecycle.locks = @()
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $report.solutions[0].environments[0].lifecycleEvidence.lockCount | Should -Be 0
+            Set-Content -LiteralPath $script:evidencePath -Value '[]'
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $report.solutions[0].environments[0].lifecycleEvidence.lockCount | Should -Be $null
+        }
+
+        It 'reports a conflict when positive lock evidence accompanies a missing group' {
+            Write-LabInventoryFixture
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $status = $report.solutions[0].environments[0].lifecycleEvidence
+            $status.lockInventoryStatus | Should -Be 'conflicting'
+            $status.lockCount | Should -Be $null
+        }
+
+        It 'rejects a lock reported for a similarly named but different group' {
+            $script:lifecycle.locks[0].id = "$script:groupId-other/providers/Microsoft.Authorization/locks/foreign-lock"
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects a singleton array for lifecycle <field>' -ForEach @(
+            @{ field='operationId' }, @{ field='provisioningStatus' }, @{ field='processStatus' }, @{ field='lockInventoryStatus' }, @{ field='level' }
+        ) {
+            $entry = if ($field -ceq 'level') { $script:lifecycle.locks[0] } else { $script:lifecycle }
+            $entry[$field] = @($entry[$field])
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects a culture-ignorable character in lifecycle <field>' -ForEach @(
+            @{ field='provisioningStatus' }, @{ field='processStatus' }, @{ field='lockInventoryStatus' },
+            @{ field='solutionId' }, @{ field='environmentName' }
+        ) {
+            $script:lifecycle[$field] = $script:lifecycle[$field].Insert(1, [string][char] 0x00AD)
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence*'
+        }
+
+        It 'validates the entire lifecycle <field> string' -ForEach @(
+            @{ field='operationId'; suffix=' ' }, @{ field='observedAtUtc'; suffix="`n" },
+            @{ field='sourceRevision'; suffix="`n" }, @{ field='lockId'; suffix="`n" }
+        ) {
+            if ($field -ceq 'lockId') { $script:lifecycle.locks[0].id += $suffix }
+            else { $script:lifecycle[$field] += $suffix }
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects dot segments in an otherwise group-scoped lock ID' {
+            $script:lifecycle.locks[0].id = "$script:groupId/providers/Microsoft.Storage/storageAccounts/../providers/Microsoft.Authorization/locks/fixture-lock"
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects duplicate lifecycle JSON members with <format> spelling' -ForEach @(
+            @{ format='literal'; duplicate='provisioningStatus' }, @{ format='escaped'; duplicate='provisioning\u0053tatus' },
+            @{ format='case-variant'; duplicate='ProvisioningStatus' }
+        ) {
+            $json = ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 -Compress
+            $replacement = '"provisioningStatus":"failed","' + $duplicate + '":"succeeded"'
+            $tampered = $json.Replace('"provisioningStatus":"failed"', $replacement)
+            $tampered | Should -Not -BeExactly $json
+            Set-Content -LiteralPath $script:evidencePath -Value $tampered
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects lifecycle evidence for another environment in the same group' {
+            $script:lifecycle.environmentName = 'other'
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*does not match the registry solution and environment*'
+        }
+
+        It 'keeps success and an unknown source separate from lifecycle qualification' {
+            $script:lifecycle.sourceRevision = $null
+            $script:lifecycle.provisioningStatus = 'succeeded'
+            $script:lifecycle.processStatus = 'succeeded'
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            $report = & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath
+            $status = $report.solutions[0].environments[0].lifecycleEvidence
+            $status.provisioningStatus | Should -Be 'succeeded'
+            $status.disposition | Should -Be 'notQualified'
+            $status.sourceStatus | Should -Be 'unknown'
+        }
+
+        It 'leaves lifecycle observations unknown when the inventory tenant does not match' {
+            [ordered]@{ id = $script:subscriptionA; tenantId = '99999999-9999-4999-8999-999999999999' } |
+                ConvertTo-Json -AsArray | Set-Content -LiteralPath $script:accountsPath
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath -OutputPath $script:outputPath } |
+                Should -Throw '*coverage is failed*'
+            $report = Get-Content -LiteralPath $script:outputPath -Raw | ConvertFrom-Json
+            $report.solutions[0].environments[0].lifecycleEvidence.disposition | Should -Be 'unknown'
+            $report.solutions[0].environments[0].lifecycleEvidence.lockCount | Should -Be $null
+        }
     }
 
     It 'surfaces subscription policies as planned-only constraints' {
