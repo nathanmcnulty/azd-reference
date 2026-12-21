@@ -675,7 +675,7 @@ function Initialize-MaesterInfrastructureOwnership {
       Write-Warning 'This resource group already exists. Provisioning may continue, but automatic down is blocked because it was not created with an ownership receipt.'
       return [pscustomobject]@{ Owned = $false; State = 'Existing'; ResourceGroupId = $context.binding.resourceGroupId }
     }
-    if ($group.StatusCode -ne 404) { throw 'Could not prove the exact resource group was absent. No create was attempted.' }
+    if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'Could not prove the exact resource group was absent. No create was attempted.' }
     if ($RequireExisting) { throw 'The access-preserving upgrade requires an existing resource group; no create was attempted.' }
     $location = [string]$context.values['AZURE_LOCATION']
     if ($location -cnotmatch '^[a-zA-Z0-9]+$') { throw 'An explicit Azure location is required before resource-group creation.' }

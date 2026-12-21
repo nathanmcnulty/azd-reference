@@ -19,7 +19,7 @@ Describe 'Fresh dedicated resource-group ownership' {
     $global:InfrastructureTestState = @{
       Values = @{ AZURE_ENV_NAME = 'fresh'; AZURE_SUBSCRIPTION_ID = $parameters.SubscriptionId; AZURE_TENANT_ID = $parameters.TenantId;
         AZURE_LOCATION = 'eastus2'; AZURE_RESOURCE_GROUP = 'rg-fresh' }
-      GroupId = $groupId; Group = $null; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; WrongId = $false; ArrayCreateId = $false
+      GroupId = $groupId; Group = @{ error = @{ code = 'ResourceGroupNotFound' } }; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; WrongId = $false; ArrayCreateId = $false
       ResourceIds = @($resourceId); LockIds = @(); Requests = [Collections.Generic.List[object]]::new(); ReceiptPath = $receiptPath
       ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
     }
@@ -569,6 +569,19 @@ Describe 'Fresh dedicated resource-group ownership' {
     Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
+  It 'does not pin, journal or create after an ambiguous first HTTP 404: <case>' -ForEach @(
+    @{ case = 'missing body'; body = $null }
+    @{ case = 'authorization error'; body = @{ error = @{ code = 'AuthorizationFailed' } } }
+    @{ case = 'generic resource error'; body = @{ error = @{ code = 'ResourceNotFound' } } }
+    @{ case = 'array-wrapped error code'; body = @{ error = @{ code = @('ResourceGroupNotFound') } } }
+  ) {
+    $global:InfrastructureTestState.Group = $body
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*prove*absent*'
+    Test-Path -LiteralPath $receiptPath | Should -BeFalse
+    Should -Invoke Set-MaesterInfrastructureResourceGroup -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly
+    Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -eq 'PUT' }
+  }
+
   It 'leaves HTTP <status> create outcomes pending and refuses a query-based recovery' -ForEach @(@{ status = 200 }, @{ status = 202 }, @{ status = 204 }, @{ status = 409 }, @{ status = 500 }) {
     $global:InfrastructureTestState.CreateStatus = $status
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*201 Created*'
@@ -936,7 +949,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
     Mock Resolve-MaesterInfrastructureContext -ModuleName Maester-InfrastructureOwnership { $script:rawCreateContext }
     Mock Set-MaesterInfrastructureResourceGroup -ModuleName Maester-InfrastructureOwnership {}
     Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'GET' } {
-      @{ StatusCode = 404; Content = '' }
+      @{ StatusCode = 404; Content = '{"error":{"code":"ResourceGroupNotFound"}}' }
     }
     Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'PUT' } {
       $pending = Get-Content -LiteralPath $script:rawReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
