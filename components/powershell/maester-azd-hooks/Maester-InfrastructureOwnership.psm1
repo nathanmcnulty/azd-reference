@@ -177,6 +177,93 @@ function Read-MaesterInfrastructureReceipt {
   if (-not [IO.File]::Exists($Session.path)) { return $null }
   if ((Get-Item -LiteralPath $Session.path).Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
   $json = [IO.File]::ReadAllText($Session.path)
+  ConvertFrom-MaesterInfrastructureReceipt $json $Session.context
+}
+
+function Get-MaesterRecoveryReview {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][byte[]]$Snapshot,
+    [Parameter(Mandatory)][string]$EnvironmentName,
+    [Parameter(Mandatory)][string]$SolutionName,
+    [Parameter(Mandatory)][guid]$TenantId,
+    [Parameter(Mandatory)][guid]$SubscriptionId,
+    [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9_.()-]{1,90}\z')][string]$ResourceGroupName,
+    [Parameter(Mandatory)][guid]$OwnershipId,
+    [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash,
+    [switch]$ObserveArm
+  )
+  $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingReceipt'; SnapshotSha256 = $null }
+  if ($null -eq $Snapshot) { return [pscustomobject]$result }
+  if ($Snapshot.Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
+  $bytes = $Snapshot.Clone()
+  $result.SnapshotSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+  $context = @{ binding = @{
+    environmentName = $EnvironmentName; solutionName = $SolutionName
+    tenantId = $TenantId.ToString(); subscriptionId = $SubscriptionId.ToString()
+    resourceGroupId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName"
+  } }
+  try {
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $receipt = ConvertFrom-MaesterInfrastructureReceipt $json $context
+  } catch {
+    # Parser errors may include protected input.
+    $result.Reason = 'InvalidOrMismatchedReceipt'
+    return [pscustomobject]$result
+  }
+  $result.Reason = if ($receipt.ownershipId -cne $OwnershipId.ToString() -or $receipt.sourceHash -ine $SourceHash) {
+    'EvidenceConflict'
+  } elseif ($receipt.state -ceq 'Pending') {
+    'UncertainCreate'
+  } elseif ($receipt.state -ceq 'Created') {
+    'IncompleteInventory'
+  } elseif ($receipt.lockStates.Values -contains 'PendingRemoval') {
+    'UncertainLockRemoval'
+  } else {
+    'RequiresJournalAndProviderReview'
+  }
+  if ($ObserveArm -and $result.Reason -ne 'EvidenceConflict') {
+    try {
+      $result.ArmObservation = Get-MaesterRecoveryObservation $context $receipt
+    } catch {
+      $result.ArmObservation = 'Unresolved'
+    }
+  }
+  return [pscustomobject]$result
+}
+
+function Get-MaesterRecoveryObservation {
+  param($Context, $Receipt)
+  $binding = $Context.binding
+  Get-AzCliSubscriptionContext -TenantId $binding.tenantId -SubscriptionId $binding.subscriptionId | Out-Null
+  $id = $binding.resourceGroupId
+  $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
+  if ($group.StatusCode -eq 404 -and $group.Value -is [Collections.IDictionary] -and
+      $group.Value['error'] -is [Collections.IDictionary] -and
+      [object]::Equals($group.Value['error']['code'], 'ResourceGroupNotFound')) {
+    return 'GroupAbsent'
+  }
+  Assert-MaesterInfrastructureGroup $group $Receipt $Context
+  if ($Receipt.state -ne 'Ready') { return 'UnclassifiedGroup' }
+
+  $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01"
+  $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
+  foreach ($lock in $locks) {
+    if ($lock.properties -isnot [Collections.IDictionary] -or
+        -not [object]::Equals($lock.properties['level'], 'CanNotDelete')) { return 'LockDrift' }
+  }
+  $expectedResources = @($Receipt.resourceIds | Where-Object { $_ -notin $Receipt.lockIds })
+  $expectedLocks = @($Receipt.lockIds | Where-Object { $Receipt.lockStates[$_] -eq 'Present' })
+  $comparer = [StringComparer]::OrdinalIgnoreCase
+  $resourceSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedResources, $comparer)
+  $lockSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedLocks, $comparer)
+  if (-not $lockSet.SetEquals([string[]]@($locks | ForEach-Object { $_.id }))) { return 'LockDrift' }
+  if (-not $resourceSet.SetEquals([string[]]@($resources | ForEach-Object { $_.id }))) { return 'ResourceDrift' }
+  return 'ListedIdsMatch'
+}
+
+function ConvertFrom-MaesterInfrastructureReceipt {
+  param([string]$json, $Context)
   $document = [Text.Json.JsonDocument]::Parse($json)
   try {
     if ($document.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'Infrastructure receipt must be a JSON object.' }
@@ -192,7 +279,7 @@ function Read-MaesterInfrastructureReceipt {
     Assert-UniqueKeys $document.RootElement
   } finally { $document.Dispose() }
   $receipt = ConvertFrom-Json -InputObject $json -AsHashtable -NoEnumerate -DateKind String -Depth 12 -ErrorAction Stop
-  Assert-MaesterInfrastructureReceipt $receipt $Session.context
+  Assert-MaesterInfrastructureReceipt $receipt $Context
   return $receipt
 }
 
@@ -481,4 +568,4 @@ function Resolve-MaesterInfrastructureBinding {
   } finally { $session.lock.Dispose() }
 }
 
-Export-ModuleMember -Function Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks
+Export-ModuleMember -Function Get-MaesterRecoveryReview, Resolve-MaesterInfrastructureContext, Register-MaesterExternalSetupStarted, Resolve-MaesterInfrastructureBinding, Initialize-MaesterInfrastructureOwnership, Complete-MaesterInfrastructureOwnership, Test-MaesterInfrastructureOwnership, Unlock-MaesterInfrastructureLocks

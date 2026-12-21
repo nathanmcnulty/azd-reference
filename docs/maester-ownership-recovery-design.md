@@ -106,3 +106,38 @@ must show the supported recovery path, preserved shared resources and setup
 client, and retained evidence through repetition. Record any manual lab cleanup
 separately from the qualification result. Reference #135 remains open until
 the required evidence exists.
+
+## Offline infrastructure triage (hooks 4.1.0)
+
+Import the infrastructure ownership module and pass a protected UTF-8 snapshot
+without a BOM to the review command. Supply the original binding and evidence
+independently of the snapshot being reviewed.
+
+```powershell
+Get-MaesterRecoveryReview -Snapshot ([IO.File]::ReadAllBytes($snapshotPath)) `
+  -TenantId $tenant -SubscriptionId $subscription -EnvironmentName $environment `
+  -SolutionName $solution -ResourceGroupName $group -OwnershipId $originalId `
+  -SourceHash $originalInfrastructureHash
+```
+
+Use a null snapshot for a missing receipt. Retain the original bytes separately.
+The SHA-256 identifies those bytes only. A valid structure cannot authenticate
+a receipt. Every result blocks writes, including Ready, which cannot establish
+terminal down. Stop on errors. Cancellation requires no rollback and the same
+snapshot can be reviewed again. By default this step does not read provider state or the
+setup journal, switch generations, approve actions, or enable adoption.
+
+For a separate journal check, import the ownership journal module and call
+`Get-MaesterJournalRecoveryReview -Snapshot $journalBytes -Binding $originalBinding`.
+Use the full original setup binding, including the protected setup client and
+any optional fields, for the same target. Conflicts, uncertain writes and active
+operations remain blocked. An empty or deleted-only journal still requires
+external verification. Keep both original snapshots and digests together.
+
+For public Azure, adding `-ObserveArm` to the infrastructure review requests a
+fresh subscription check and read-only group observation. A matching Ready
+group also gets resource and lock list comparisons. A paginated response
+remains unresolved. ListedIdsMatch describes listed IDs only. GroupAbsent
+requires the exact ResourceGroupNotFound response and never resolves a pending
+create. Neither observation establishes incarnation, external object absence,
+or reset eligibility. No Graph or repository calls are made.

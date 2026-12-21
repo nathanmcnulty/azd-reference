@@ -202,6 +202,42 @@ function Read-MaesterJournalFile {
   if (-not $info.Exists) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
   if ($info.Length -le 0 -or $info.Length -gt $script:JournalMaximumBytes) { throw 'Ownership journal exceeds the supported size or is empty.' }
   $json = [IO.File]::ReadAllText($Session.JournalPath, [Text.UTF8Encoding]::new($false, $true))
+  ConvertFrom-MaesterJournalSnapshot $json $binding
+}
+
+function Get-MaesterJournalRecoveryReview {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][byte[]]$Snapshot,
+    [Parameter(Mandatory)][Collections.IDictionary]$Binding
+  )
+  $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingJournal'; SnapshotSha256 = $null }
+  if ($null -eq $Snapshot) { return [pscustomobject]$result }
+  if ($Snapshot.Length -gt $script:JournalMaximumBytes) { throw 'Ownership journal exceeds the supported size.' }
+  $bytes = $Snapshot.Clone()
+  $result.SnapshotSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+  try {
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    $journal = ConvertFrom-MaesterJournalSnapshot $json $Binding
+  } catch {
+    $result.Reason = 'InvalidOrMismatchedJournal'
+    return [pscustomobject]$result
+  }
+  $states = @($journal.records | ForEach-Object { $_.state })
+  $result.Reason = if ($states -contains 'conflict') {
+    'JournalConflict'
+  } elseif ($states -contains 'pending' -or $states -contains 'deleting') {
+    'UncertainOperation'
+  } elseif ($states -contains 'applied') {
+    'ActiveOperation'
+  } else {
+    'RequiresExternalVerification'
+  }
+  return [pscustomobject]$result
+}
+
+function ConvertFrom-MaesterJournalSnapshot {
+  param([string]$json, $binding)
   if ([Text.Encoding]::UTF8.GetByteCount($json) -gt $script:JournalMaximumBytes) { throw 'Ownership journal exceeds the supported size.' }
   $options = [System.Text.Json.JsonDocumentOptions]::new()
   $options.MaxDepth = 16
@@ -670,4 +706,4 @@ function Set-MaesterOwnedOperationState {
   return (Copy-MaesterJournalInput $record)
 }
 
-Export-ModuleMember -Function Open-MaesterOwnershipJournal, Get-MaesterOwnershipJournal, Start-MaesterOwnedOperation, Complete-MaesterOwnedOperation, Set-MaesterOwnedOperationState
+Export-ModuleMember -Function Get-MaesterJournalRecoveryReview, Open-MaesterOwnershipJournal, Get-MaesterOwnershipJournal, Start-MaesterOwnedOperation, Complete-MaesterOwnedOperation, Set-MaesterOwnedOperationState
