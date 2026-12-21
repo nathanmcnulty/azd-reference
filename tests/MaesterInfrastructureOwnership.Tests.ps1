@@ -35,6 +35,10 @@ Describe 'Fresh dedicated resource-group ownership' {
       param($Context, $Method, $Path, $Body)
       $state = $global:InfrastructureTestState
       $state.Requests.Add(@{ Method = $Method; Path = $Path })
+      if ($state.ContainsKey('TerminalTarget') -and $Path -ceq $state.TerminalTarget) {
+        if ($Method -cne 'GET') { throw 'Terminal verification issued a mutation.' }
+        return $state.TerminalResponse
+      }
       if ($Method -eq 'PUT') {
         $pending = Get-Content -LiteralPath $state.ReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         if ($pending.state -ne 'Pending' -or $pending.createStatus -ne 0) { throw 'Create occurred before durable pending checkpoint.' }
@@ -258,6 +262,41 @@ Describe 'Fresh dedicated resource-group ownership' {
         $arm.Values.MAESTER_INFRASTRUCTURE_OWNERSHIP_ID = $reset.SuccessorId.ToString()
         $null = Complete-MaesterInfrastructureOwnership @parameters
       }
+      function Add-TestTerminalArmOperation {
+        param([string]$Scope, [switch]$Pending, [switch]$Lock)
+        Set-TrialAbsent
+        $null = Complete-MaesterInfrastructureDown @parameters
+        Start-TestSuccessor
+        $registration = Register-MaesterExternalSetupStarted @parameters -ExpectedInfrastructureOwnershipId $reset.SuccessorId
+        $journalBinding.infrastructureOwnershipId = $registration.InfrastructureOwnershipId
+        $kind = if ($Lock) { 'ResourceLock' } else { 'AzureRoleAssignment' }
+        if ($Lock) {
+          $id = "$Scope/providers/Microsoft.Authorization/locks/fixture-lock"
+          $expected = @{ scope=$Scope; level='CanNotDelete' }
+          $exact = @{ lockId=$id }
+          $arm.TerminalTarget = "${id}?api-version=2016-09-01"
+          $code = 'LockNotFound'
+        } else {
+          $id = "$Scope/providers/Microsoft.Authorization/roleAssignments/66666666-6666-4666-8666-666666666666"
+          $expected = @{ scope=$Scope; principalId='77777777-7777-4777-8777-777777777777';
+              roleDefinitionId="/subscriptions/$($parameters.SubscriptionId)/providers/Microsoft.Authorization/roleDefinitions/88888888-8888-4888-8888-888888888888" }
+          $exact = @{ roleAssignmentId=$id }
+          $arm.TerminalTarget = "${id}?api-version=2022-04-01"
+          $code = 'RoleAssignmentNotFound'
+        }
+        $arm.TerminalResponse = @{ StatusCode=404; Value=@{ error=@{ code=$code } } }
+        $journal = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $journalBinding
+        try {
+          $record = Start-MaesterOwnedOperation -Session $journal -Key 'fixture/arm' -Kind $kind -PlanHash ('a'*64) -Ownership Created -Expected $expected
+          if (-not $Pending) {
+            $null = Complete-MaesterOwnedOperation -Session $journal -OperationId $record.operationId -ExactIds $exact
+            $null = Set-MaesterOwnedOperationState -Session $journal -OperationId $record.operationId -State deleting
+            $null = Set-MaesterOwnedOperationState -Session $journal -OperationId $record.operationId -State deleted
+          }
+        } finally { $journal.Dispose() }
+        Set-TrialAbsent
+        return Join-Path (Split-Path $receiptPath) "maester-setup-ownership.json.$($reset.SuccessorId.ToString('N'))"
+      }
     }
 
     It 'requires terminal evidence and refuses untyped absence' {
@@ -376,6 +415,56 @@ Describe 'Fresh dedicated resource-group ownership' {
       "$($arm.ReceiptPath).terminal" | Should -Not -Exist
       $reset.SuccessorId = [guid]::NewGuid()
       { Invoke-MaesterInfrastructureGenerationSwitch @reset } | Should -Throw '*terminal evidence*'
+    }
+
+    It 'uses fresh exact ARM proof for terminal down, switch and successor create, retaining prior journal bytes' {
+      $journalPath = Add-TestTerminalArmOperation -Scope $groupId
+      $journalHash = (Get-FileHash -LiteralPath $journalPath).Hash
+      $hook = Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1'
+      (& $hook @parameters -Phase PostDown).GenerationResetStatus | Should -BeExactly 'Completed'
+      $terminal = Get-Content -LiteralPath "$($arm.ReceiptPath).terminal" -Raw | ConvertFrom-Json
+      $terminal.externalProof | Should -BeExactly 'ScopedArmAbsenceV1'
+      $terminal.journalSha256 | Should -BeExactly $journalHash.ToLowerInvariant()
+      $reset.SuccessorId = [guid]::NewGuid()
+      $preview = Invoke-MaesterInfrastructureGenerationSwitch @reset
+      $valid = $arm.TerminalResponse
+      $arm.TerminalResponse = @{ StatusCode=200; Value=@{ id=$arm.TerminalTarget.Split('?')[0] } }
+      { & $hook @parameters -Phase PostDown -PlanOnly } | Should -Throw '*terminal ARM target*'
+      { Invoke-MaesterInfrastructureGenerationSwitch @reset -ApprovedPlanHash $preview.PlanHash } | Should -Throw '*terminal ARM target*'
+      $arm.TerminalResponse = $valid
+      (Invoke-MaesterInfrastructureGenerationSwitch @reset -ApprovedPlanHash $preview.PlanHash).Status | Should -Be 'Switched'
+      $arm.ReceiptPath = "$receiptPath.$($preview.GenerationId)"
+      $arm.TerminalResponse = @{ StatusCode=404; Value=@{ error=@{ code='UnknownNotFound' } } }
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*terminal ARM target*'
+      $arm.ReceiptPath | Should -Not -Exist
+      $arm.TerminalResponse = $valid
+      (Initialize-MaesterInfrastructureOwnership @parameters).State | Should -Be 'Created'
+      (Get-FileHash -LiteralPath $journalPath).Hash | Should -BeExactly $journalHash
+      @($arm.Requests | Where-Object { $_.Path -ceq $arm.TerminalTarget -and $_.Method -cne 'GET' }).Count | Should -Be 0
+    }
+
+    It 'accepts exact deleted ARM lock evidence at a previously recorded resource scope' {
+      $null = Add-TestTerminalArmOperation -Scope $resourceId -Lock
+      (Complete-MaesterInfrastructureDown @parameters -JournalBinding $journalBinding).Status | Should -Be 'Completed'
+    }
+
+    It 'blocks <control> before writing terminal evidence' -ForEach @(
+      @{ control='a pending operation'; pending=$true; foreign=$false; status=404; code='RoleAssignmentNotFound' }
+      @{ control='a subscription-scoped role'; pending=$false; foreign=$true; status=404; code='RoleAssignmentNotFound' }
+      @{ control='an ambiguous 404'; pending=$false; foreign=$false; status=404; code='NotFound' }
+      @{ control='a culture-ignorable character in the provider code'; pending=$false; foreign=$false; status=404; code=('RoleAssignmentNotFound'.Insert(4, [string][char] 0x00AD)) }
+      @{ control='an array in the provider code'; pending=$false; foreign=$false; status=404; code=@('RoleAssignmentNotFound') }
+      @{ control='an access error'; pending=$false; foreign=$false; status=403; code='AuthorizationFailed' }
+      @{ control='a partial response'; pending=$false; foreign=$false; status=206; code='RoleAssignmentNotFound' }
+    ) {
+      $scope = if ($foreign) { "/subscriptions/$($parameters.SubscriptionId)" } else { $groupId }
+      $path = Add-TestTerminalArmOperation -Scope $scope -Pending:$pending
+      $journalHash = (Get-FileHash -LiteralPath $path).Hash
+      $arm.TerminalResponse = @{ StatusCode=$status; Value=@{ error=@{ code=$code } } }
+      (Complete-MaesterInfrastructureDown @parameters -JournalBinding $journalBinding).Status | Should -Be 'ExternalEvidenceRequired'
+      "$($arm.ReceiptPath).terminal" | Should -Not -Exist
+      (Get-FileHash -LiteralPath $path).Hash | Should -BeExactly $journalHash
+      if ($pending -or $foreign) { @($arm.Requests | Where-Object Path -CEQ $arm.TerminalTarget).Count | Should -Be 0 }
     }
   }
 
@@ -860,7 +949,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
 
     if ($Wrap) {
       { Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app } |
-        Should -Throw '*ARM infrastructure response must be a JSON object*'
+        Should -Throw '*ARM infrastructure response is malformed*'
     } else {
       (Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app).Owned | Should -BeTrue
     }
@@ -869,6 +958,24 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
     $receipt.state | Should -BeExactly $(if ($Wrap) { 'Pending' } else { 'Created' })
     $receipt.createStatus | Should -Be $(if ($Wrap) { 0 } else { 201 })
     Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
+  }
+
+  It 'rejects duplicate ARM error members before terminal proof: <case>' -ForEach @(
+    @{ case = 'duplicate root error'; body = '{"error":{"code":"AuthorizationFailed"},"error":{"code":"LockNotFound"}}' }
+    @{ case = 'duplicate nested code'; body = '{"error":{"code":"AuthorizationFailed","code":"LockNotFound"}}' }
+    @{ case = 'escaped duplicate nested code'; body = '{"error":{"code":"AuthorizationFailed","c\u006fde":"LockNotFound"}}' }
+  ) {
+    $script:terminalWireResponse = $body
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-InfrastructureOwnership {}
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 404; Content = $script:terminalWireResponse } }
+    InModuleScope Maester-InfrastructureOwnership {
+      $context = @{ binding = @{ resourceGroupId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test';
+        subscriptionId = '11111111-1111-4111-8111-111111111111'; tenantId = '22222222-2222-4222-8222-222222222222' } }
+      $target = @{ Path = "$($context.binding.resourceGroupId)/providers/Microsoft.Authorization/locks/exact?api-version=2016-09-01"; NotFound = 'LockNotFound' }
+      { Assert-MaesterTerminalArmAbsence $context @($target) } | Should -Throw '*ARM infrastructure response is malformed*'
+    }
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'GET' }
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
   }
 
   It 'rejects malformed JSON, transport uncertainty, or missing token without exposing credentials' -ForEach @(

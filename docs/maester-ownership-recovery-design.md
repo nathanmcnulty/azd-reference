@@ -206,3 +206,31 @@ during the change. Each further switch records an immutable checkpoint next
 to its predecessor, preserving the earlier checkpoints and the exact
 successor approval. Postdown and normal initialization select the active
 generation from that chain.
+
+### Completed-down proof for scoped ARM records
+
+For an explicit infrastructure generation, postdown can retain terminal
+evidence from a nonempty journal when every record is a created ARM role
+assignment or management lock, journaled as deleted with its exact provider
+ID. Each target must belong to the same resource group or a resource recorded
+in that generation's approved inventory. All scope and journal validation
+runs before provider reads. The original journal remains intact.
+
+While holding the two lifecycle locks, the command verifies the selected
+tenant and Enabled subscription, exact group absence, and the typed
+`LockNotFound`, `RoleAssignmentNotFound`, or `ResourceGroupNotFound` response
+for each corresponding exact ARM read. Duplicate JSON members invalidate the
+provider response or azd environment. Subscription ID and resource ID compare
+ordinally with case ignored. The `Enabled` state requires an exact token.
+The command records the existing receipt
+and journal snapshot digests and the scoped ARM proof kind. Repeated terminal
+validation, switch review and approval, and the first successor create check
+the exact ARM targets again. Historical chain replay validates the retained
+bytes. This allows an active successor to reuse the resource group name while
+preserving the previous approved action and evidence.
+
+Pending or conflicting operations, requests without verified visibility, and
+records outside those exact ARM scopes keep reset blocked. Entra, Exchange,
+Azure DevOps, adopted or shared mutations, and legacy journals still require
+separate reconciliation and provider-specific proof. These checks issue only
+read requests and establish no new cleanup, permission or adoption authority.
