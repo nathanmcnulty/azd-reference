@@ -217,7 +217,8 @@ function Invoke-AzdFoundryHttp {
         [Parameter(Mandatory)][securestring] $AccessToken,
         [string] $BodyJson,
         [ValidatePattern('^[1-9][0-9]{0,15}\z')][string] $AgentVersionOverride,
-        [ref] $ResponseStatusCode
+        [ref] $ResponseStatusCode,
+        [switch] $RequireHttpOk
     )
     $client = $null
     $request = $null
@@ -244,7 +245,7 @@ function Invoke-AzdFoundryHttp {
         $response = $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
         $code = [int] $response.StatusCode
         if ($null -ne $ResponseStatusCode) { $ResponseStatusCode.Value = $code }
-        if ($code -lt 200 -or $code -ge 300) {
+        if ($code -lt 200 -or $code -ge 300 -or ($RequireHttpOk -and $code -ne 200)) {
             $category = if ($code -in 401, 403) { 'authentication-or-authorization' } elseif ($code -eq 429) { 'throttled' } else { 'service-or-configuration' }
             throw (New-AzdFoundryFailure -Stage 'http-response' -StatusCode $code -Message "Foundry HTTP $code ($category). No automatic retry was performed.")
         }
@@ -339,7 +340,7 @@ function Test-AzdFoundryAgentVersion {
         }
     }
     return [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.7'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.8'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -459,7 +460,7 @@ function Invoke-AzdFoundryStatelessResponse {
     $endpoint = Resolve-AzdFoundryProjectEndpoint $ProjectEndpoint
     Assert-AzdFoundryDefinition $Definition
     $expected = [ordered]@{
-        schemaVersion = '1.0'; componentVersion = '0.1.7'; status = 'verified'
+        schemaVersion = '1.0'; componentVersion = '0.1.8'; status = 'verified'
         projectEndpoint = $endpoint; agentName = $AgentName; agentVersion = $AgentVersion
         modelDeployment = $Definition['model']; definitionSha256 = Get-AzdFoundryTextHash (ConvertTo-AzdFoundryCanonicalJson $Definition)
     }
@@ -487,6 +488,7 @@ function Invoke-AzdFoundryStatelessResponse {
     $request.BodyJson = ConvertTo-Json -InputObject $body -Depth 40 -Compress
     $code = 0
     $request.ResponseStatusCode = [ref] $code
+    $request.RequireHttpOk = $true
     $response = Invoke-AzdFoundryHttp @request
     try {
         if ($response -isnot [System.Collections.IDictionary]) {
