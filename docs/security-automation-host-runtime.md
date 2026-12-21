@@ -24,6 +24,42 @@ live Function, Automation, Logic App, identity, report, pause and teardown proof
 Earlier 7.4 source and validation records remain historical evidence; no
 compatibility work or test run on that version is part of this update.
 
+## Opt-in worker configuration
+
+The 0.3.0 source contract adds Automation runbook, runtime environment and
+schedule names, a runbook description and `scheduleIntervalHours`. The default
+names and six-hour interval stay the same. Automation schedules and Logic App
+recurrence use the interval. The Function timer still uses `schedule` and the
+`SecurityReview` entrypoint. The Logic App retains its historical trigger key
+even when the configured interval changes.
+`automationScheduleExpiryTime` adds an optional UTC expiry to the Automation
+schedule. When omitted, the deployment leaves the provider default in place.
+
+`workerJobParameters` adds non-secret values to the job payload in Automation
+and Logic App modes. The host sets `StorageAccount`, `BundleBlob` and
+`BundleSha256` and discards colliding keys regardless of case.
+`workerAppSettings` adds non-secret Function worker settings. Platform
+prefixes and host-owned storage, schedule and diagnostics keys are reserved.
+The wrapper owns the worker settings it supplies.
+
+`blobVersioningEnabled` applies to the evidence storage account, which also
+holds packages and reports. Omission preserves the baseline template properties.
+An explicit Boolean controls versioning on that account. The Function host and
+deployment storage settings remain as before. Version history remains subject to retention and deletion access.
+
+The template exposes the selected runbook and runtime names and IDs, the
+Automation schedule name, and the hosted Blob endpoint. The schedule ID is
+emitted only when the template includes a schedule. The configured schedule
+name and desired processing flag describe deployment intent. Verify the state
+of retained schedules and actual jobs through provider readback.
+
+The generic runtime operator scripts still use the historical names. A custom
+worker owns exact source publication, explicit pause and readback, teardown,
+and rollback. Native qualification still covers existing-host adoption, shared identities,
+custom host startup, effective permissions, scheduler behavior, and storage
+version recovery. The selected canonical host receipts
+and remaining native gates are recorded in [Reference #100](https://github.com/nathanmcnulty/azd-reference/issues/100#issuecomment-7912008825).
+
 ## Extraction and isolation boundaries
 
 The host-neutral domain contract is `scripts/Invoke-Solution.ps1 -InputPath

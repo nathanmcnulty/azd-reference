@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Add opt-in Automation names, intervals and expiry, non-secret worker settings, exact target outputs, and optional evidence storage Blob versioning.
+- Preserve the previous resource configuration when the new options are omitted. Custom lifecycle operations remain consumer-owned.
+
 ## 0.2.0
 
 - Expose exact evidence storage, Automation, Function, and Logic App resource IDs for readback. Outputs for resources outside the selected mode are empty.
