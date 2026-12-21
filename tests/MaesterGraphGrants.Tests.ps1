@@ -197,6 +197,20 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
     }
   }
 
+  It 'keeps the default and explicit Maester 2.3 Full plans identical' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal }
+      $default = & $global:MaesterGrantTestPath @params
+      $explicit = & $global:MaesterGrantTestPath @params -MaesterVersion '2.3.0'
+      $default.details.maesterVersion | Should -BeExactly '2.3.0'
+      $default.details.profile | Should -BeExactly 'Full'
+      $default.desired.Count | Should -Be 27
+      $default.planHash | Should -BeExactly $explicit.planHash
+      $state.PostCount | Should -Be 0
+    }
+  }
+
   It 'retains the stock 2.3 profile allowlist even with an explicit role list' {
     InModuleScope Maester-SetupHelpers {
       $state = $global:MaesterGrantTestState

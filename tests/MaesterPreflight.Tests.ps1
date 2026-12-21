@@ -46,6 +46,14 @@ Describe 'Maester preflight before native azd initialization (offline)' {
           if ($arguments[$selector] -ceq '--environment') {
             $state.WizardReads++
             if ($state.WizardReads -eq $state.MalformedWizardRead) {
+              if ($state.MalformedWizardJson) {
+                $json = ConvertTo-Json -InputObject $observed -Compress
+                switch ($state.MalformedWizardJson) {
+                  'Root array' { return "[$json]" }
+                  'Duplicate environment' { return '{"AZURE_ENV_NAME":"other",' + $json.Substring(1) }
+                  'Escaped duplicate profile' { return '{"PERMISSION_PRO\u0046ILE":"Full",' + $json.Substring(1) }
+                }
+              }
               $observed[$state.MalformedWizardField] = $state.MalformedWizardValue
             }
           } elseif ($state.ChangeProfileAtInitializer -and $state.Events.Contains('Saved:VALIDATE_FUNCTION_ON_PROVISION')) {
@@ -115,7 +123,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
       ReceiptPath = Join-Path $root '.azure/target/maester-infrastructure-ownership.json'
       GetStatus = 404; CreateStatus = 201; Interactive = $true; ChangeAfterWizard = ''; ChangedValue = ''
       ChangeLocationAtInitialization = $false; ReadsAfterWizard = 0
-      WizardReads = 0; MalformedWizardRead = 0; MalformedWizardField = ''; MalformedWizardValue = $null
+      WizardReads = 0; MalformedWizardRead = 0; MalformedWizardField = ''; MalformedWizardValue = $null; MalformedWizardJson = ''
       ChangeProfileAtInitializer = $false; ProfileReadsAfterWizard = 0; InitializerProfile = $null
       NativeInitializations = 0; NativeCreates = 0; ReceiptAtNativeInit = $null
       Events = [Collections.Generic.List[string]]::new(); Prompts = [Collections.Generic.List[string]]::new()
@@ -282,6 +290,27 @@ Describe 'Maester preflight before native azd initialization (offline)' {
       else { '*selected environment changed before wizard configuration*' }
 
     { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } | Should -Throw $failure
+    $state.WizardReads | Should -Be $Attempt
+    @($state.Events | Where-Object { $_ -like 'Saved:*' }).Count | Should -Be 0
+    $state.HttpCalls.Count | Should -Be 0
+    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+  }
+
+  It 'rejects malformed wire JSON <Mode> at wizard read <Attempt> before settings writes' -ForEach @(
+    @{ Mode = 'Root array'; Attempt = 1 }
+    @{ Mode = 'Root array'; Attempt = 2 }
+    @{ Mode = 'Duplicate environment'; Attempt = 1 }
+    @{ Mode = 'Duplicate environment'; Attempt = 2 }
+    @{ Mode = 'Escaped duplicate profile'; Attempt = 1 }
+    @{ Mode = 'Escaped duplicate profile'; Attempt = 2 }
+  ) {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = 'Minimal'
+    $state.MalformedWizardRead = $Attempt
+    $state.MalformedWizardJson = $Mode
+
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } |
+      Should -Throw '*selected azd environment response is malformed*'
     $state.WizardReads | Should -Be $Attempt
     @($state.Events | Where-Object { $_ -like 'Saved:*' }).Count | Should -Be 0
     $state.HttpCalls.Count | Should -Be 0

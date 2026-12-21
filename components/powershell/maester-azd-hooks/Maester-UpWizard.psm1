@@ -456,7 +456,9 @@ function Invoke-MaesterUpWizard {
   }
   $script:WizardEnvironmentName = $EnvironmentName
   $interactiveWizard = -not $UseSavedConfiguration -and (Test-InteractiveWizard)
-  $envValues = Get-AzdEnvironmentValues -EnvironmentName $EnvironmentName
+  $environmentRead = @{ EnvironmentName = $EnvironmentName }
+  if ($MaesterVersion -ceq '2.2.0') { $environmentRead.RequireExactJson = $true }
+  $envValues = Get-AzdEnvironmentValues @environmentRead
   if ($MaesterVersion -ceq '2.2.0') {
     if ($envValues['AZURE_ENV_NAME'] -isnot [string] -or
         -not [string]::Equals($envValues['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal)) {
@@ -563,7 +565,7 @@ function Invoke-MaesterUpWizard {
 
   $setupIdentity = Read-MaesterSetupIdentity -Values $envValues -InteractiveWizard $interactiveWizard
   if ($MaesterVersion -ceq '2.2.0') {
-    $currentValues = Get-AzdEnvironmentValues -EnvironmentName $EnvironmentName
+    $currentValues = Get-AzdEnvironmentValues @environmentRead
     $currentProfile = Resolve-Maester22PermissionProfile $currentValues['PERMISSION_PROFILE']
     if ($currentValues['AZURE_ENV_NAME'] -isnot [string] -or
         -not [string]::Equals($currentValues['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal) -or
