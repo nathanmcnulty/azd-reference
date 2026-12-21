@@ -196,8 +196,24 @@ function Assert-MaesterJournalJsonKeys {
 }
 
 function Read-MaesterJournalFile {
-  param([MaesterOwnershipJournalSession]$Session)
+  param([MaesterOwnershipJournalSession]$Session, [switch]$IncludeSnapshotDigest)
   $binding = Assert-MaesterJournalSession $Session
+  if ($IncludeSnapshotDigest) {
+    $stream = [IO.File]::OpenRead($Session.JournalPath)
+    try {
+      $length = $stream.Length
+      if ($length -le 0 -or $length -gt $script:JournalMaximumBytes) { throw 'Ownership journal exceeds the supported size or is empty.' }
+      $snapshot = [byte[]]::new($length)
+      $stream.ReadExactly($snapshot)
+      if ($stream.ReadByte() -ne -1) { throw 'Ownership journal changed during snapshot capture.' }
+    } finally { $stream.Dispose() }
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($snapshot)
+    if ($json.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $json = $json.Substring(1) }
+    return [pscustomobject]@{
+      Journal = ConvertFrom-MaesterJournalSnapshot $json $binding
+      SnapshotSha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($snapshot)).ToLowerInvariant()
+    }
+  }
   $info = [IO.FileInfo]::new($Session.JournalPath)
   if (-not $info.Exists) { throw 'Ownership journal is missing. Configuration IDs are not ownership evidence.' }
   if ($info.Length -le 0 -or $info.Length -gt $script:JournalMaximumBytes) { throw 'Ownership journal exceeds the supported size or is empty.' }
@@ -571,9 +587,9 @@ function Open-MaesterOwnershipJournal {
 
 function Get-MaesterOwnershipJournal {
   [CmdletBinding()]
-  param([Parameter(Mandatory)]$Session)
+  param([Parameter(Mandatory)]$Session, [switch]$IncludeSnapshotDigest)
   Assert-MaesterJournalSession $Session | Out-Null
-  return (Read-MaesterJournalFile $Session)
+  return (Read-MaesterJournalFile $Session -IncludeSnapshotDigest:$IncludeSnapshotDigest)
 }
 
 function Start-MaesterOwnedOperation {

@@ -28,6 +28,22 @@ Describe 'Durable environment-bound Maester ownership journal' {
   }
 
   AfterEach { if ($null -ne $session) { $session.Dispose() } }
+  It 'hashes the same captured bytes that it parses even if the path later changes' {
+    $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
+    $null = Start-MaesterOwnedOperation -Session $session @parameters
+    $original = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+    Mock ConvertFrom-MaesterJournalSnapshot -ModuleName Maester-OwnershipJournal {
+      $captured = ConvertFrom-Json -InputObject $json -AsHashtable
+      [IO.File]::WriteAllText($path, '{"records":[]}')
+      return $captured
+    }
+    $snapshot = Get-MaesterOwnershipJournal -Session $session -IncludeSnapshotDigest
+    (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() | Should -Not -BeExactly $original
+    $snapshot.SnapshotSha256 | Should -BeExactly $original
+    $snapshot.Journal.records.Count | Should -Be 1
+    $snapshot.Journal.records[0].state | Should -BeExactly 'pending'
+  }
+
   It 'preserves uncertain setup evidence and verifies the original setup client' {
     $session = Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding
     $empty = [IO.File]::ReadAllBytes($path)

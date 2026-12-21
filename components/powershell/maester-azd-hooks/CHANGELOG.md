@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.1.1 - 2026-12-21
+
+- Add report-only observations for exact journaled Entra applications, service principals, and Azure DevOps repositories.
+
 ## 4.1.0 - 2026-12-21
 
 - Add offline infrastructure and setup journal review plus optional ARM observations for recovery triage. All decisions remain blocked.
