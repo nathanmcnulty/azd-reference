@@ -78,7 +78,11 @@ and no conversation or previous-response ID. Each invocation sends one
 synchronous POST. The module rejects incomplete/failed/stored/linked
 responses, tool calls, refusals, unexpected output items and schema-invalid
 output. It handles reasoning items without mistaking the first output item for
-text. The caller receives the parsed result separately from its metadata receipt.
+text. Provider JSON rejects duplicate keys and requires scalar protocol fields.
+The caller receives the parsed result separately from its metadata receipt.
+`agentVersion` records the requested version. `serviceAgentVersion` contains
+the matching version echoed by the service or null when no version was echoed.
+`httpStatus` records the observed HTTP status for a successful receipt.
 
 Limits are 64 KiB UTF-8 input, 32 KiB schema, 16,384 instruction characters,
 1 MiB HTTP response and 64 KiB output text. `max_output_tokens` defaults to 2,048
@@ -90,10 +94,10 @@ returned. Public Azure project endpoints only are supported in this pilot.
 When a live request fails, the sanitized terminating exception can carry
 `AzdFoundryFailureStage` and `AzdFoundryHttpStatus` in `Exception.Data`.
 The stage distinguishes an unsuccessful HTTP response, transport failure,
-timeout, response decoding, version mismatch, response validation, and an
-unexpected runtime exception. The status is present only after HTTP headers
-were received. A 2xx status shows the HTTP exchange succeeded. The structured
-result still must pass validation.
+cancellation, timeout, response decoding, version mismatch, response
+validation, and an unexpected runtime exception. The status is present only
+after HTTP headers were received. A 2xx status shows the HTTP exchange succeeded.
+The structured result still must pass validation.
 
 ## Authority and qualification
 
