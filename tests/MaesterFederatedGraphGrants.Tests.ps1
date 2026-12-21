@@ -272,6 +272,24 @@ Describe 'Explicit federated Maester Graph grant targets (offline): <targetName>
     }
   }
 
+  It 'applies an exact 2.2 federated approval and rejects the same hash with the default runtime' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterFederatedGrantState
+      $params = $state.Params.Clone()
+      $params.PermissionProfile = 'Minimal'
+      $plan = & $global:MaesterFederatedGrantPath @params -MaesterVersion '2.2.0'
+      $plan.details.maesterVersion | Should -BeExactly '2.2.0'
+      $plan.details.targetProvenance.targetType | Should -BeExactly 'FederatedApplication'
+      { & $global:MaesterFederatedGrantPath @params -Apply -ApprovedPlanHash $plan.planHash } |
+        Should -Throw '*approv*'
+      @($state.Requests | Where-Object Method -EQ 'POST').Count | Should -Be 0
+      & $global:MaesterFederatedGrantPath @params -MaesterVersion '2.2.0' -Apply -ApprovedPlanHash $plan.planHash
+      $post = @($state.Requests | Where-Object Method -EQ 'POST')
+      $post.Count | Should -Be 1
+      ($post[0].Body | ConvertFrom-Json).appRoleId | Should -BeExactly $state.RoleId
+    }
+  }
+
   It 'requires an approved federated plan before mutation and cannot bypass validation with lowercase mode text' {
     InModuleScope Maester-SetupHelpers {
       $state = $global:MaesterFederatedGrantState

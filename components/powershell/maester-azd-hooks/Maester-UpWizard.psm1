@@ -442,7 +442,13 @@ function Invoke-MaesterUpWizard {
 
     [string]$EnvironmentName,
 
-    [switch]$UseSavedConfiguration
+    [switch]$UseSavedConfiguration,
+
+    [ValidateSet('2.2.0', '2.3.0')]
+    [string]$MaesterVersion = '2.3.0',
+
+    [ValidateSet('Minimal', 'Extended')]
+    [string]$ExpectedPermissionProfile
   )
 
   $script:WizardEnvironmentName = $EnvironmentName
@@ -471,6 +477,15 @@ function Invoke-MaesterUpWizard {
 
   $mailRecipientCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'MAIL_RECIPIENT'
   $permissionProfileCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'PERMISSION_PROFILE'
+  if ($MaesterVersion -ceq '2.2.0') {
+    $permissionProfile = Resolve-Maester22PermissionProfile $permissionProfileCurrent
+    if ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile') -and
+        -not [string]::Equals($permissionProfile, $ExpectedPermissionProfile, [StringComparison]::Ordinal)) {
+      throw 'Maester 2.2.0 permission profile changed before wizard configuration.'
+    }
+  } elseif ($PSBoundParameters.ContainsKey('ExpectedPermissionProfile')) {
+    throw 'An expected legacy permission profile requires Maester 2.2.0.'
+  }
   $webAppSkuCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'WEB_APP_SKU'
   $securityGroupObjectIdCurrent = Get-AzdEnvironmentValue -Values $envValues -Name 'SECURITY_GROUP_OBJECT_ID'
   if ([string]::IsNullOrWhiteSpace($securityGroupObjectIdCurrent)) {
@@ -503,19 +518,21 @@ function Invoke-MaesterUpWizard {
   }
 
   $webAppSku = if ([string]::IsNullOrWhiteSpace($webAppSkuCurrent)) { 'F1' } else { $webAppSkuCurrent }
-  if ($permissionProfileCurrent -and $permissionProfileCurrent -notin @('Minimal', 'Full', 'Extended')) {
-    throw 'PERMISSION_PROFILE must be Minimal, Full, or the legacy Extended profile.'
-  }
-  if (-not $interactiveWizard) {
-    # An unattended upgrade never silently expands the selected profile.
-    $permissionProfile = if ($permissionProfileCurrent) { $permissionProfileCurrent } else { 'Minimal' }
-  }
-  else {
-    if ($permissionProfileCurrent -eq 'Extended') {
-      Write-Host 'Extended is the legacy permission set. Full uses the reviewed Maester 2.3.0 assessment manifest; new grants require a separate plan approval.'
+  if ($MaesterVersion -ceq '2.3.0') {
+    if ($permissionProfileCurrent -and $permissionProfileCurrent -notin @('Minimal', 'Full', 'Extended')) {
+      throw 'PERMISSION_PROFILE must be Minimal, Full, or the legacy Extended profile.'
     }
-    $fullAssessment = Read-BoolChoice -Prompt 'Grant the permissions needed for the full assessment?' -CurrentValue $null -InteractiveDefault $true -InteractiveWizard $true
-    $permissionProfile = if ($fullAssessment) { 'Full' } else { 'Minimal' }
+    if (-not $interactiveWizard) {
+      # An unattended upgrade never silently expands the selected profile.
+      $permissionProfile = if ($permissionProfileCurrent) { $permissionProfileCurrent } else { 'Minimal' }
+    }
+    else {
+      if ($permissionProfileCurrent -eq 'Extended') {
+        Write-Host 'Extended is the legacy permission set. Full uses the reviewed Maester 2.3.0 assessment manifest; new grants require a separate plan approval.'
+      }
+      $fullAssessment = Read-BoolChoice -Prompt 'Grant the permissions needed for the full assessment?' -CurrentValue $null -InteractiveDefault $true -InteractiveWizard $true
+      $permissionProfile = if ($fullAssessment) { 'Full' } else { 'Minimal' }
+    }
   }
   $reportSettingsWriteCurrent = ConvertTo-BoolOrNull (Get-AzdEnvironmentValue -Values $envValues -Name 'INCLUDE_REPORT_SETTINGS_WRITE')
   $reportSettingsWrite = Read-BoolChoice -Prompt 'Allow the separate tenant report-settings write capability?' -CurrentValue $reportSettingsWriteCurrent -InteractiveDefault $false -InteractiveWizard $interactiveWizard
@@ -536,6 +553,14 @@ function Invoke-MaesterUpWizard {
     -ResourceTypeName $SolutionName
 
   $setupIdentity = Read-MaesterSetupIdentity -Values $envValues -InteractiveWizard $interactiveWizard
+  if ($MaesterVersion -ceq '2.2.0') {
+    $currentValues = Get-AzdEnvironmentValues -EnvironmentName $EnvironmentName
+    $currentProfile = Resolve-Maester22PermissionProfile $currentValues['PERMISSION_PROFILE']
+    if (($EnvironmentName -and $currentValues['AZURE_ENV_NAME'] -cne $EnvironmentName) -or
+        -not [string]::Equals($currentProfile, $permissionProfile, [StringComparison]::Ordinal)) {
+      throw 'Maester 2.2.0 permission profile or selected environment changed before wizard configuration.'
+    }
+  }
 
   $currentAzureLocation = Get-AzdEnvironmentValue -Values $envValues -Name 'AZURE_LOCATION'
   if ([string]::IsNullOrWhiteSpace($currentAzureLocation)) {

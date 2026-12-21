@@ -5,6 +5,26 @@ requires `graph-delegated-authentication` **1.1.0** beside it. Synchronize both
 components from one reviewed immutable Reference revision. No release, tenant
 consent, deployment, or existing-consumer adoption is implied by these sources.
 
+## Explicit Maester 2.2.0 callers
+
+A consumer locked to Maester 2.2.0 passes `-MaesterVersion 2.2.0` to
+`Invoke-MaesterPreProvision` and to both invocations of
+`Grant-MaesterGraphPermissions.ps1` for planning and apply. Pass the exact
+permission profile selected in the named azd environment to the grant command.
+A blank 2.2 profile selects `Extended`. Only literal `Minimal` and `Extended`
+are valid. The wizard preserves the selected profile without prompting for Full.
+
+The grant command uses the existing reviewed legacy role sets and validates
+each application role ID against the manifest. Explicit role lists are limited
+to the selected profile and separately enabled capabilities. Mail and report
+settings write access default to off. Existing grants are preserved.
+
+The plan hash includes the runtime version, profile, capability flags, manifest
+digest and exact desired role IDs. Apply recomputes the plan from the supplied
+selection and current inventory before changing grants. A 2.2 plan cannot be
+applied through the default 2.3 contract. This is a source interface for later
+consumer adoption. The runtime package selection stays with the caller.
+
 ## Keep setup and assessment identities separate
 
 - The setup operator signs in with a tenant-owned, single-tenant public-client

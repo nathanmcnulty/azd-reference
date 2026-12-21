@@ -176,6 +176,86 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     Test-Path -LiteralPath $global:MaesterPreflightTest.ReceiptPath | Should -BeFalse
   }
 
+  It 'binds the real preprovision and wizard to the Maester 2.2 profile for <Case>' -ForEach @(
+    @{ Case = 'blank interactive'; Saved = ''; Configure = $true; Expected = 'Extended' }
+    @{ Case = 'blank saved configuration'; Saved = ''; Configure = $false; Expected = 'Extended' }
+    @{ Case = 'saved Minimal interactive'; Saved = 'Minimal'; Configure = $true; Expected = 'Minimal' }
+    @{ Case = 'saved Extended interactive'; Saved = 'Extended'; Configure = $true; Expected = 'Extended' }
+  ) {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = $Saved
+    $parameters.SolutionName = 'azure-devops'
+
+    Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure:$Configure
+
+    $state.Values['PERMISSION_PROFILE'] | Should -BeExactly $Expected
+    $state.Prompts | Should -Not -Contain 'Grant the permissions needed for the full assessment?'
+    $state.Values['INCLUDE_MAIL_SEND'] | Should -BeExactly 'false'
+    $state.Values['INCLUDE_REPORT_SETTINGS_WRITE'] | Should -BeExactly 'false'
+  }
+
+  It 'blocks Maester 2.2 preprovision before settings and ARM writes for saved <Profile>' -ForEach @(
+    @{ Profile = 'Full' }
+    @{ Profile = 'full' }
+    @{ Profile = 'Minimal ' }
+    @{ Profile = 'Unknown' }
+  ) {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = $Profile
+    $parameters.SolutionName = 'azure-devops'
+
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } |
+      Should -Throw '*requires permission profile Minimal or Extended*'
+
+    @($state.Events | Where-Object { $_ -like 'Saved:*' }).Count | Should -Be 0
+    @($state.HttpCalls | Where-Object Method -EQ 'PUT').Count | Should -Be 0
+    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+  }
+
+  It 'blocks conflict between the wizard profile and the named preprovision profile before settings writes' {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = 'Extended'
+    $parameters.SolutionName = 'azure-devops'
+    Mock Get-AzdEnvironmentValues -ModuleName Maester-UpWizard {
+      @{ AZURE_ENV_NAME = 'target'; PERMISSION_PROFILE = 'Minimal' }
+    }
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } |
+      Should -Throw '*changed before wizard configuration*'
+    @($state.Events | Where-Object { $_ -like 'Saved:*' }).Count | Should -Be 0
+    @($state.HttpCalls | Where-Object Method -EQ 'PUT').Count | Should -Be 0
+  }
+
+  It 'blocks a 2.2 profile change during prompts before writing settings or ownership' {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = 'Minimal'
+    $parameters.SolutionName = 'azure-devops'
+    Mock Read-MaesterSetupIdentity -ModuleName Maester-UpWizard {
+      $global:MaesterPreflightTest.Values['PERMISSION_PROFILE'] = 'Extended'
+      @{ ClientId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Account = 'operator@example.com' }
+    }
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } |
+      Should -Throw '*profile or selected environment changed before wizard configuration*'
+    @($state.Events | Where-Object { $_ -like 'Saved:*' }).Count | Should -Be 0
+    @($state.HttpCalls | Where-Object Method -EQ 'PUT').Count | Should -Be 0
+  }
+
+  It 'blocks a 2.2 profile change in consumer preflight before ownership creates infrastructure' {
+    $state = $global:MaesterPreflightTest
+    $state.Values['PERMISSION_PROFILE'] = 'Minimal'
+    $parameters.SolutionName = 'azure-devops'
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -BeforeOwnership {
+      $global:MaesterPreflightTest.Values['PERMISSION_PROFILE'] = 'Full'
+    } } | Should -Throw '*profile changed before infrastructure ownership*'
+    @($state.HttpCalls | Where-Object Method -EQ 'PUT').Count | Should -Be 0
+    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
+  }
+
+  It 'rejects an unknown runtime contract before any command or settings write' {
+    { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.4.0' -Configure } | Should -Throw '*MaesterVersion*'
+    $global:MaesterPreflightTest.AzdCalls.Count | Should -Be 0
+    $global:MaesterPreflightTest.HttpCalls.Count | Should -Be 0
+  }
+
   It 'creates and durably receipts <solution> before native initialization, then reuses saved choices' -ForEach @(
     @{ solution = 'function-app' }, @{ solution = 'container-app-job' },
     @{ solution = 'automation-account' }, @{ solution = 'azure-devops' }

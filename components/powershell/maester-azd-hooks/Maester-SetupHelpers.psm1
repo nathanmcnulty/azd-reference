@@ -3,6 +3,20 @@
 
 # ── Utilities ────────────────────────────────────────────────────────────────
 
+function Resolve-Maester22PermissionProfile {
+  param($Value)
+
+  if ($null -eq $Value -or ($Value -is [string] -and [string]::IsNullOrWhiteSpace($Value))) {
+    return 'Extended'
+  }
+  if ($Value -is [string] -and
+      ([string]::Equals($Value, 'Minimal', [StringComparison]::Ordinal) -or
+       [string]::Equals($Value, 'Extended', [StringComparison]::Ordinal))) {
+    return $Value
+  }
+  throw 'Maester 2.2.0 requires permission profile Minimal or Extended.'
+}
+
 function Test-CanPrompt {
   try {
     $null = $Host.UI.RawUI
