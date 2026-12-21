@@ -209,6 +209,57 @@ Describe 'Lab environment status' {
                 Should -Throw '*lifecycle evidence is invalid*'
         }
 
+        It 'rejects a singleton array for lifecycle <field>' -ForEach @(
+            @{ field='operationId' }, @{ field='provisioningStatus' }, @{ field='processStatus' }, @{ field='lockInventoryStatus' }, @{ field='level' }
+        ) {
+            $entry = if ($field -ceq 'level') { $script:lifecycle.locks[0] } else { $script:lifecycle }
+            $entry[$field] = @($entry[$field])
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects a culture-ignorable character in lifecycle <field>' -ForEach @(
+            @{ field='provisioningStatus' }, @{ field='processStatus' }, @{ field='lockInventoryStatus' },
+            @{ field='solutionId' }, @{ field='environmentName' }
+        ) {
+            $script:lifecycle[$field] = $script:lifecycle[$field].Insert(1, [string][char] 0x00AD)
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence*'
+        }
+
+        It 'validates the entire lifecycle <field> string' -ForEach @(
+            @{ field='operationId'; suffix=' ' }, @{ field='observedAtUtc'; suffix="`n" },
+            @{ field='sourceRevision'; suffix="`n" }, @{ field='lockId'; suffix="`n" }
+        ) {
+            if ($field -ceq 'lockId') { $script:lifecycle.locks[0].id += $suffix }
+            else { $script:lifecycle[$field] += $suffix }
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects dot segments in an otherwise group-scoped lock ID' {
+            $script:lifecycle.locks[0].id = "$script:groupId/providers/Microsoft.Storage/storageAccounts/../providers/Microsoft.Authorization/locks/fixture-lock"
+            ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
+        It 'rejects duplicate lifecycle JSON members with <format> spelling' -ForEach @(
+            @{ format='literal'; duplicate='provisioningStatus' }, @{ format='escaped'; duplicate='provisioning\u0053tatus' },
+            @{ format='case-variant'; duplicate='ProvisioningStatus' }
+        ) {
+            $json = ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 -Compress
+            $replacement = '"provisioningStatus":"failed","' + $duplicate + '":"succeeded"'
+            $tampered = $json.Replace('"provisioningStatus":"failed"', $replacement)
+            $tampered | Should -Not -BeExactly $json
+            Set-Content -LiteralPath $script:evidencePath -Value $tampered
+            { & $script:statusTool -RegistryPath $script:registryPath -InventoryDirectory $script:inventory -LifecycleEvidencePath $script:evidencePath } |
+                Should -Throw '*lifecycle evidence is invalid*'
+        }
+
         It 'rejects lifecycle evidence for another environment in the same group' {
             $script:lifecycle.environmentName = 'other'
             ConvertTo-Json -InputObject @($script:lifecycle) -Depth 8 | Set-Content -LiteralPath $script:evidencePath

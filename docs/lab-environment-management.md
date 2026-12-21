@@ -73,6 +73,9 @@ process outcome, exact deployment outcome and lock observations separately.
 To include those observations in the existing read-only status report, pass
 `-LifecycleEvidencePath` with a private JSON array. Each version `1` entry maps
 to one exact registry solution, environment, tenant and ARM resource-group ID.
+Use scalar strings for identifiers, timestamps and status values. Use a
+canonical hyphenated operation UUID and exact status spellings. Duplicate JSON
+members and dot segments in lock IDs are rejected.
 Use the operation UUID from the bound deployment receipt when one exists.
 Keep the original operation output, provider deployment ID, exit code,
 configuration and component-lock evidence with the private receipt. The report
