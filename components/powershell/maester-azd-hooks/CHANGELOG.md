@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4.2 - 2026-12-21
+
+- Add the explicit Maester 2.2.0 permission contract for preprovision, wizard and Graph grant plan/apply. Preserve the legacy Minimal and Extended role sets and bind the runtime version and selected profile to approval.
+
+
 ## 4.4.1 - 2026-12-21
 
 - Require typed ARM resource-group absence before recording a new ownership intent or creating infrastructure.

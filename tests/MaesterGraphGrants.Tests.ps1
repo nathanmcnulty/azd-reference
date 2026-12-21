@@ -109,6 +109,118 @@ Describe 'Tenant-bound Maester Graph permission grants: <targetName>' -ForEach $
     }
   }
 
+  It 'plans and applies only the exact locked Maester 2.2 role IDs for <Case>' -ForEach @(
+    @{ Case = 'implicit Extended'; Profile = $null; Expected = 'Extended'; Count = 19 }
+    @{ Case = 'explicit blank'; Profile = ''; Expected = 'Extended'; Count = 19 }
+    @{ Case = 'explicit Extended'; Profile = 'Extended'; Expected = 'Extended'; Count = 19 }
+    @{ Case = 'explicit Minimal'; Profile = 'Minimal'; Expected = 'Minimal'; Count = 8 }
+  ) {
+    InModuleScope Maester-SetupHelpers -Parameters @{ Profile = $Profile; Expected = $Expected; Count = $Count } {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal; MaesterVersion = '2.2.0' }
+      if ($null -ne $Profile) { $params.PermissionProfile = $Profile }
+      $existing = [pscustomobject]@{ id = 'existing-mail'; principalId = $state.Principal; resourceId = $state.Resource; appRoleId = $state.RoleIds['Mail.Send'] }
+      $state.Assignments.Add($existing)
+      $expectedIds = @($state.RoleNames[0..($Count-1)] | ForEach-Object { $state.RoleIds[$_] })
+
+      $plan = & $global:MaesterGrantTestPath @params
+      $plan.details.maesterVersion | Should -BeExactly '2.2.0'
+      $plan.details.profile | Should -BeExactly $Expected
+      $plan.details.includeMailSend | Should -BeFalse
+      $plan.details.includeReportSettingsWrite | Should -BeFalse
+      @($plan.details.preservedExistingOptionalCapabilities) | Should -Contain 'Mail.Send'
+      @($plan.desired | ForEach-Object { $_.Split('/')[1] } | Sort-Object) | Should -Be @($expectedIds | Sort-Object)
+      $state.PostCount | Should -Be 0
+
+      & $global:MaesterGrantTestPath @params -Apply -ApprovedPlanHash $plan.planHash
+      $state.PostCount | Should -Be $Count
+      @($state.Requests | Where-Object Method -EQ 'POST' | ForEach-Object { ($_.Body | ConvertFrom-Json).appRoleId } | Sort-Object) |
+        Should -Be @($expectedIds | Sort-Object)
+      $state.Assignments | Should -Contain $existing
+      @($state.Requests | Where-Object Method -EQ 'DELETE').Count | Should -Be 0
+    }
+  }
+
+  It 'rejects unauthorized Maester 2.2 request <Case> before any Graph calls' -ForEach @(
+    @{ Case = 'Full'; Overrides = @{ PermissionProfile = 'Full' }; Failure = '*requires permission profile Minimal or Extended*' }
+    @{ Case = 'unknown profile'; Overrides = @{ PermissionProfile = 'Unknown' }; Failure = '*requires permission profile Minimal or Extended*' }
+    @{ Case = 'unknown runtime'; Overrides = @{ MaesterVersion = '2.4.0' }; Failure = '*MaesterVersion*' }
+    @{ Case = '2.3-only role'; Overrides = @{ AppRoleValues = @('EntitlementManagement.Read.All') }; Failure = '*outside the selected Maester 2.2.0*' }
+    @{ Case = 'Extended role in Minimal'; Overrides = @{ PermissionProfile = 'Minimal'; AppRoleValues = @('PrivilegedAccess.Read.AzureAD') }; Failure = '*outside the selected Maester 2.2.0*' }
+    @{ Case = 'disabled optional role'; Overrides = @{ AppRoleValues = @('Mail.Send') }; Failure = '*outside the selected Maester 2.2.0*' }
+  ) {
+    InModuleScope Maester-SetupHelpers -Parameters @{ Overrides = $Overrides; Failure = $Failure } {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal; MaesterVersion = '2.2.0' }
+      foreach ($key in $Overrides.Keys) { $params[$key] = $Overrides[$key] }
+      { & $global:MaesterGrantTestPath @params -Apply -ApprovedPlanHash ('a' * 64) } | Should -Throw $Failure
+      $state.Requests.Count | Should -Be 0
+    }
+  }
+
+  It 'rejects Maester 2.2 apply when <Case> invalidates the approval' -ForEach @(
+    @{ Case = 'runtime omitted'; Change = 'Runtime' }
+    @{ Case = 'profile changed'; Change = 'Profile' }
+    @{ Case = 'role changed'; Change = 'Role' }
+    @{ Case = 'capability enabled'; Change = 'Capability' }
+    @{ Case = 'approval missing'; Change = 'Approval' }
+  ) {
+    InModuleScope Maester-SetupHelpers -Parameters @{ Change = $Change } {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal; MaesterVersion = '2.2.0'; PermissionProfile = 'Minimal'; AppRoleValues = @('Directory.Read.All') }
+      $plan = & $global:MaesterGrantTestPath @params
+      $approval = @{ ApprovedPlanHash = $plan.planHash }
+      switch ($Change) {
+        'Runtime' { $params.Remove('MaesterVersion') }
+        'Profile' { $params.PermissionProfile = 'Extended' }
+        'Role' { $params.AppRoleValues = @('Reports.Read.All') }
+        'Capability' { $params.IncludeMailSend = $true }
+        'Approval' { $approval.Clear() }
+      }
+      { & $global:MaesterGrantTestPath @params -Apply @approval } | Should -Throw '*approv*'
+      $state.PostCount | Should -Be 0
+    }
+  }
+
+  It 'keeps 2.2 optional capabilities separate and rejects changed role IDs before applying' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal; MaesterVersion = '2.2.0'; PermissionProfile = 'Minimal'; IncludeMailSend = $true }
+      $plan = & $global:MaesterGrantTestPath @params
+      $plan.desired.Count | Should -Be 9
+      $plan.desired | Should -Contain "$($state.Resource)/$($state.RoleIds['Mail.Send'])/Mail.Send"
+      $plan.details.includeReportSettingsWrite | Should -BeFalse
+      ($state.Roles | Where-Object value -CEQ 'Mail.Send').id = '77777777-7777-4777-8777-777777777777'
+      { & $global:MaesterGrantTestPath @params -Apply -ApprovedPlanHash $plan.planHash } |
+        Should -Throw '*does not match the reviewed manifest identifier*'
+      $state.PostCount | Should -Be 0
+    }
+  }
+
+  It 'keeps the default and explicit Maester 2.3 Full plans identical' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterGrantTestState
+      $params = @{ TenantId = $state.Tenant; PrincipalObjectId = $state.Principal }
+      $default = & $global:MaesterGrantTestPath @params
+      $explicit = & $global:MaesterGrantTestPath @params -MaesterVersion '2.3.0'
+      $default.details.maesterVersion | Should -BeExactly '2.3.0'
+      $default.details.profile | Should -BeExactly 'Full'
+      $default.desired.Count | Should -Be 27
+      $default.planHash | Should -BeExactly $explicit.planHash
+      $state.PostCount | Should -Be 0
+    }
+  }
+
+  It 'retains the stock 2.3 profile allowlist even with an explicit role list' {
+    InModuleScope Maester-SetupHelpers {
+      $state = $global:MaesterGrantTestState
+      { & $global:MaesterGrantTestPath -TenantId $state.Tenant -PrincipalObjectId $state.Principal `
+        -MaesterVersion '2.3.0' -PermissionProfile 'Unknown' -AppRoleValues 'Directory.Read.All' } |
+        Should -Throw '*Choose Minimal, Full, or Extended*'
+      $state.Requests.Count | Should -Be 0
+    }
+  }
+
   It 'preserves the original positional profile argument and managed-identity default' {
     InModuleScope Maester-SetupHelpers {
       $plan = & $global:MaesterGrantTestPath $global:MaesterGrantTestState.Tenant $global:MaesterGrantTestState.Principal 'Minimal'

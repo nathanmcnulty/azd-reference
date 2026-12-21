@@ -648,10 +648,15 @@ function Initialize-MaesterInfrastructureOwnership {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
     [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
-    [ValidateNotNullOrEmpty()][string]$ExpectedLocation, [switch]$RequireExisting)
+    [ValidateNotNullOrEmpty()][string]$ExpectedLocation, [switch]$RequireExisting,
+    [ValidateSet('Minimal', 'Extended')][string]$ExpectedMaester22PermissionProfile)
   $targetParameters = @{} + $PSBoundParameters
   $targetParameters.Remove('RequireExisting')
+  $targetParameters.Remove('ExpectedMaester22PermissionProfile')
   $context = Resolve-MaesterInfrastructureContext @targetParameters
+  if ($PSBoundParameters.ContainsKey('ExpectedMaester22PermissionProfile')) {
+    Assert-Maester22PermissionProfile $context.values['PERMISSION_PROFILE'] $ExpectedMaester22PermissionProfile
+  }
   $session = Open-MaesterInfrastructureReceipt $context
   $journalLock = $null
   try {
