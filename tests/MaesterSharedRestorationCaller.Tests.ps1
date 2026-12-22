@@ -37,7 +37,7 @@ Describe 'Shared restoration evidence at the real cleanup caller boundary' {
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { @{id=$SubscriptionId;tenantId=$TenantId;state='Enabled'} }
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
       if ($Method -ne 'GET') { throw 'Unexpected ARM write in caller test.' }
-      if ($ResourceId -ceq $Binding.resourceGroupId) { return @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
+      if ($ResourceId -ceq $Binding.resourceGroupId) { return @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'} }
       if ($ResourceId -ceq "$($Binding.resourceGroupId)/providers/Microsoft.Web/sites/adopted-fixture") {
         return @{StatusCode=200;Value=@{id=$ResourceId}}
       }

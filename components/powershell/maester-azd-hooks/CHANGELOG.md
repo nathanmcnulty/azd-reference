@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.5
+
+- Validate PostDown absence directly from raw ARM JSON so provider fields cannot hide a conflicting envelope or target.
+
 ## 4.4.4
 
 - Require typed, exact-target ARM absence before PostDown external cleanup, including at each destructive boundary.
