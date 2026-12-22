@@ -32,6 +32,18 @@ Describe 'Named deployment check template' {
                 Replace('replace-with-solution-name', 'azd-deployment-check'))
     }
 
+    It 'declares the supported PowerShell floor for both maintained validation hooks' -ForEach @(
+        @{ Hook = 'skeleton/scripts/Test-Deployment.ps1' }
+        @{ Hook = 'examples/deployment-check/scripts/Test-Deployment.ps1' }
+    ) {
+        $tokens = $null
+        $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $repositoryRoot $Hook), [ref]$tokens, [ref]$errors)
+        $errors.Count | Should -Be 0
+        $ast.ScriptRequirements.RequiredPSVersion | Should -Be ([version]'7.6')
+    }
+
     It 'is a self-contained locked consumer with no placeholder solution name' {
         & (Join-Path $repositoryRoot 'tooling/Test-AzdComponentDrift.ps1') -TargetPath $templatePath -Quiet
         $lock = Get-Content (Join-Path $templatePath 'azd-components.lock.json') -Raw

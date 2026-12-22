@@ -17,8 +17,8 @@ deployment preview and your subscription's policies and billing before proceedin
 
 ## Before starting
 
-Install Azure Developer CLI 1.23.0 or later, Azure CLI, and PowerShell 7. Use an
-account allowed to create subscription deployments and create, read, and delete
+Install Azure Developer CLI 1.23.0 or later, Azure CLI, and 64-bit PowerShell 7.6 or later. Use
+an account allowed to create subscription deployments and create, read, and delete
 resource groups in the selected subscription (for example, a subscription
 Contributor). The template does not grant permissions. The GUI's subscription
 access check confirms readable context; it does not prove deployment permission.
