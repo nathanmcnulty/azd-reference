@@ -1227,6 +1227,30 @@ Describe 'PostDown typed ARM wire absence' {
     }
   }
 
+  It 'accepts the targetless typed runtime envelope on the exact <provider> route' -ForEach @(
+    @{provider='Microsoft.Web/sites';api='2023-12-01'}
+    @{provider='Microsoft.Automation/automationAccounts';api='2023-11-01'}
+    @{provider='Microsoft.App/jobs';api='2024-03-01'}
+  ) {
+    $fixture.Binding.runtimeResourceId = "$($fixture.Binding.resourceGroupId)/providers/$provider/worker"
+    Mock Invoke-WebRequest -ModuleName Maester-PreDownCleanup {
+      $body = if ($Uri -like '*/providers/*') { $global:CleanupFixtureState.RuntimeBody } else { $global:CleanupFixtureState.GroupBody }
+      @{StatusCode=404;Content=$body;Headers=@{}}
+    }
+    Test-MaesterCleanupAzureAbsent -Binding $fixture.Binding | Should -BeTrue
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $Uri -ceq "https://management.azure.com$($fixture.Binding.runtimeResourceId)?api-version=$api"
+    }
+  }
+
+  It 'does not admit typed absence from a continued ARM response' {
+    Mock Invoke-WebRequest -ModuleName Maester-PreDownCleanup {
+      @{StatusCode=404;Content=$global:CleanupFixtureState.GroupBody;Headers=@{'x-ms-continuationtoken'=@('more')}}
+    }
+    { Test-MaesterCleanupAzureAbsent -Binding $fixture.Binding } | Should -Throw '*continuation token*'
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly
+  }
+
   It 'rejects ambiguous <leg> 404 wire evidence: <case>' -ForEach @(
     @{leg='Group';case='empty';body=''}
     @{leg='Group';case='malformed';body='{"error":'}
