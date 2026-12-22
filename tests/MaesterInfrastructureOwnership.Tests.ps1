@@ -582,13 +582,24 @@ Describe 'Fresh dedicated resource-group ownership' {
     Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
-  It 'leaves HTTP <status> create outcomes pending and refuses a query-based recovery' -ForEach @(@{ status = 200 }, @{ status = 202 }, @{ status = 204 }, @{ status = 409 }, @{ status = 500 }) {
+  It 'leaves HTTP <status> create outcomes pending and refuses a query-based recovery' -ForEach @(@{ status = 200 }, @{ status = 202 }, @{ status = 204 }, @{ status = 409 }, @{ status = 500 }, @{ status = '201' }) {
     $global:InfrastructureTestState.CreateStatus = $status
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*201 Created*'
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
+    $pendingHash = (Get-FileHash -LiteralPath $receiptPath).Hash.ToLowerInvariant()
+    $observationPath = "$receiptPath.create-observation"
+    $observation = Get-Content -LiteralPath $observationPath -Raw | ConvertFrom-Json
+    $observation.pendingSha256 | Should -BeExactly $pendingHash
+    if ($status -is [int]) { $observation.httpStatus | Should -Be $status }
+    else { ($null -eq $observation.httpStatus) | Should -BeTrue }
+    $observation.returnedExactGroupId | Should -BeTrue
+    $observation.returnedExactOwnershipMarker | Should -BeTrue
+    $observationHash = (Get-FileHash -LiteralPath $observationPath).Hash
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*unresolved pending*'
     { Complete-MaesterInfrastructureOwnership @parameters } | Should -Throw '*Unresolved*'
     (Test-MaesterInfrastructureOwnership @parameters).SafeToDelete | Should -BeFalse
+    (Get-FileHash -LiteralPath $receiptPath).Hash.ToLowerInvariant() | Should -BeExactly $pendingHash
+    (Get-FileHash -LiteralPath $observationPath).Hash | Should -BeExactly $observationHash
     Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
@@ -597,7 +608,43 @@ Describe 'Fresh dedicated resource-group ownership' {
     $global:InfrastructureTestState.WrongId = $wrong
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
+    if ($timeout) { "$receiptPath.create-observation" | Should -Not -Exist }
+    else {
+      $raw = Get-Content -LiteralPath "$receiptPath.create-observation" -Raw
+      $observation = $raw | ConvertFrom-Json
+      $observation.httpStatus | Should -Be 201
+      $observation.returnedExactGroupId | Should -BeFalse
+      $observation.returnedExactOwnershipMarker | Should -BeFalse
+      $raw | Should -Not -Match ([regex]::Escape("$groupId-other"))
+    }
     (Test-MaesterInfrastructureOwnership @parameters).SafeToDelete | Should -BeFalse
+  }
+
+  It 'does not query or create when a create observation has lost its original receipt' {
+    $global:InfrastructureTestState.CreateStatus = 200
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*201 Created*'
+    $observationPath = "$receiptPath.create-observation"
+    $hash = (Get-FileHash -LiteralPath $observationPath).Hash
+    Remove-Item -LiteralPath $receiptPath
+    $global:InfrastructureTestState.Requests.Clear()
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*without its original receipt*'
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    $receiptPath | Should -Not -Exist
+    (Get-FileHash -LiteralPath $observationPath).Hash | Should -BeExactly $hash
+  }
+
+  It 'preserves the pending receipt if an observation checkpoint fails' {
+    $global:InfrastructureTestState.CreateStatus = 200
+    Mock Write-MaesterInfrastructureJson -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Path.EndsWith('.create-observation') } {
+      throw 'Synthetic observation checkpoint failure'
+    }
+    Mock Write-MaesterInfrastructureJson -ModuleName Maester-InfrastructureOwnership {
+      $Value | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Path
+    }
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*observation could not be saved*'
+    (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*unresolved pending*'
+    Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
   It 'does not create when the pending checkpoint fails' {
