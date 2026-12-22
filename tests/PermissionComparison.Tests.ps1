@@ -126,6 +126,16 @@ Describe 'Permission requirement comparison' {
             Test-Json -SchemaFile (Join-Path $script:repoRoot 'schemas/permission-solutions.schema.json') -ErrorAction Stop | Should -BeTrue
     }
 
+    It 'lists Exchange for permission review without enrolling it in component updates' {
+        $inventory = Get-Content (Join-Path $script:repoRoot 'portfolio/permission-solutions.json') -Raw | ConvertFrom-Json
+        $exchange = @($inventory.solutions | Where-Object id -CEQ 'azd-exchange-allow-list')
+        $exchange.Count | Should -Be 1
+        $exchange[0].manifest | Should -BeExactly 'azd-work-in-progress/azd-exchange-allow-list/azd-permissions.json'
+
+        $updater = Get-Content (Join-Path $script:repoRoot 'portfolio/consumers.json') -Raw | ConvertFrom-Json
+        $updater.consumers.id | Should -Not -Contain 'azd-exchange-allow-list'
+    }
+
     It 'requires explicit gaps for partial coverage and disallows gaps for complete coverage' {
         New-PermissionTestManifest -Id 'base' -Requirement @((New-TestRequirement))
         $manifest = Get-Content (Join-Path $TestDrive 'base/azd-permissions.json') -Raw | ConvertFrom-Json
