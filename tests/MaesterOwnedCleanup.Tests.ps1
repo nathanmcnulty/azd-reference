@@ -25,7 +25,7 @@ Describe 'Exact ownership cleanup lifecycle' {
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
       if ($global:CleanupFixtureState.ArmFailure) { throw 'ARM HTTP 403' }
       if ($global:CleanupFixtureState.ArmPresent) { return @{StatusCode=200;Value=@{id=$ResourceId}} }
-      @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}}
+      @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'}
     }
     Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@('33333333-3333-4333-8333-333333333333');objectIds=@()} }
     Mock Initialize-MaesterCleanupExchange -ModuleName Maester-PreDownCleanup {}
@@ -95,8 +95,8 @@ Describe 'Exact ownership cleanup lifecycle' {
     $global:CleanupFixtureState.ArmProofReads = 0
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
       $global:CleanupFixtureState.ArmProofReads++
-      if ($global:CleanupFixtureState.ArmProofReads -eq 1) { return @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
-      return @{StatusCode=404;Value=$null}
+      if ($global:CleanupFixtureState.ArmProofReads -eq 1) { return @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'} }
+      return @{StatusCode=404;RawBody=$null}
     }
     { Invoke-MaesterOwnedCleanupPostDown -ProjectRoot $fixture.Root -Binding $fixture.Binding -ApprovedPlanHash $plan.PlanHash } |
       Should -Throw '*absence could not be verified*'
@@ -579,7 +579,7 @@ Describe 'Owned parent completion and covered mutation checkpoints' {
     } finally { $session.Dispose() }
     $global:CleanupFixtureState=@{AppPresent=$true;RolePresent=$true;Deletes=@();CheckpointPath=(Join-Path $fixture.Root '.azure/cleanup-test/maester-setup-ownership.json');ConfigId=$config.operationId}
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { @{id=$SubscriptionId;tenantId=$TenantId;state='Enabled'} }
-    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
+    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'} }
     Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@();objectIds=@()} }
     Mock Initialize-MaesterCleanupExchange -ModuleName Maester-PreDownCleanup {}
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
@@ -1262,6 +1262,10 @@ Describe 'PostDown typed ARM wire absence' {
     @{leg='Runtime';case='generic code';body='{"error":{"code":"NotFound"}}'}
     @{leg='Runtime';case='array code';body='{"error":{"code":["ResourceNotFound"]}}'}
     @{leg='Runtime';case='foreign target';body='{"error":{"code":"ResourceNotFound","target":"other-runtime"}}'}
+    @{leg='Group';case='additional root metadata';body='{"Count":1,"error":{"code":"ResourceGroupNotFound"}}'}
+    @{leg='Runtime';case='metadata cannot hide a foreign target';body='{"error":{"code":"ResourceNotFound","Keys":["code"],"target":"elsewhere"}}'}
+    @{leg='Runtime';case='nested duplicate metadata';body='{"error":{"code":"ResourceNotFound","details":[{"name":"first","Name":"second"}]}}'}
+    @{leg='Runtime';case='non-scalar target';body='{"error":{"code":"ResourceNotFound","target":["elsewhere"]}}'}
     @{leg='Runtime';case='case alias';body='{"error":{"Code":"ResourceNotFound"}}'}
   ) {
     $global:CleanupFixtureState["${leg}Body"] = $body
