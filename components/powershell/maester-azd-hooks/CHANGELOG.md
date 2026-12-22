@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.3
+
+- Retain bounded observations of structured resource-group create responses that lack ownership proof, separately from the unresolved Pending receipt.
+
 ## 4.4.2 - 2026-12-21
 
 - Add the explicit Maester 2.2.0 permission contract for preprovision, wizard and Graph grant plan/apply. Preserve the legacy Minimal and Extended role sets and bind the runtime version and selected profile to approval.

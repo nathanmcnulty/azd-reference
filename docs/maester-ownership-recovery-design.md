@@ -156,6 +156,21 @@ matching recorded tuple both leave the plan blocked. Shared mutations,
 additional provider kinds, and generation switching require separate
 verification and implementation.
 
+### Unproven resource-group create responses
+
+When a create returns a decoded response without exact HTTP 201 ownership
+proof, the initializer attempts to save a sibling `.create-observation` file.
+It records the exact Pending receipt digest, a bounded HTTP status (or null),
+and whether the response matched the receipt's group ID and ownership marker.
+The marker match is reported only for an exact group ID. Raw provider values
+and foreign IDs are excluded. Preserve this file with its original receipt.
+
+The observation has no recovery authority. The Pending receipt remains intact
+and subsequent initialization stays blocked. An observation without its receipt
+also blocks initialization. Transport failures, unparseable
+responses, or an interrupted local write can leave only the Pending receipt.
+A missing observation says nothing about provider state.
+
 ### Interrupted infrastructure-only generation
 
 `Invoke-MaesterInfrastructureGenerationSwitch` offers a bounded switch for a
