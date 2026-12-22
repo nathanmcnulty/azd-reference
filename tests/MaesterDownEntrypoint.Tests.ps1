@@ -131,6 +131,18 @@ Describe 'Actual canonical down entrypoint in a fresh PowerShell process' {
     $result.States | Should -Be @('deleted')
   }
 
+  It 'blocks ambiguous ARM absence in <Scenario> before authentication or journal changes' -ForEach @(
+    @{Scenario='PostAmbiguousGroup'}, @{Scenario='PostAmbiguousRuntime'}
+  ) {
+    $result=Invoke-DownChild $Scenario
+    $result.Success | Should -BeFalse
+    $result.Message | Should -BeLike '*absence could not be verified*'
+    $result.Connections.Count | Should -Be 0
+    $result.GraphDeletes | Should -Be 0
+    $result.JournalUnchanged | Should -BeTrue
+    $result.States | Should -Be @('applied')
+  }
+
   It 'completes a terminal journal without unnecessary login or approval prompts' {
     $result=Invoke-DownChild PostTerminal -Ci true -Noninteractive true
     $result.Success | Should -BeTrue

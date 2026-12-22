@@ -134,6 +134,13 @@ If Azure deletion succeeds but external cleanup fails or is declined, the hook r
 
 The four standalone consumers also expose `scripts/Run-AzdPostDown.ps1`. For a read-only recovery preview, run `./scripts/Run-AzdPostDown.ps1 -EnvironmentName <original-environment> -TenantId <original-tenant> -SubscriptionId <original-subscription> -PlanOnly -AllowInteractiveGraphLogin`. To review and approve cleanup interactively, use the same original anchors with `-InteractiveConsent`. The Automation baseline containing managed-identity app-role receipts selects the existing `Application.Read.All`, `Directory.Read.All`, and `AppRoleAssignment.ReadWrite.All` cleanup union; other journal kinds select their existing additional scopes. Each separate PowerShell process needs its own verified session. Rechecking exact Azure and provider absence is mandatory on every retry; ARM managed-identity deletion alone does not discharge Graph receipts.
 
+PostDown requires a typed `ResourceGroupNotFound` response from the exact
+resource-group GET. If a runtime is recorded, its exact GET must return
+`ResourceNotFound` or `ResourceGroupNotFound` for the same bound group.
+A response that supplies a target must match the exact requested resource or
+its proven missing group. Status-only and ambiguous responses keep external
+cleanup blocked.
+
 ## Preserved and separately managed prerequisites
 
 The administrator-created public setup client, its service principal/consent, and the selected access group are external prerequisites. This deployment does not create or own that client, and `azd down` does not delete it. A temporary validation bootstrap needs its own exact ownership receipt and separately approved cleanup using an independent administrator identity; never self-delete the client while using it.

@@ -24,7 +24,8 @@ Describe 'Exact ownership cleanup lifecycle' {
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { @{id=$SubscriptionId;tenantId=$TenantId;state='Enabled'} }
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
       if ($global:CleanupFixtureState.ArmFailure) { throw 'ARM HTTP 403' }
-      @{StatusCode=if($global:CleanupFixtureState.ArmPresent){200}else{404};Value=@{id=$ResourceId}}
+      if ($global:CleanupFixtureState.ArmPresent) { return @{StatusCode=200;Value=@{id=$ResourceId}} }
+      @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}}
     }
     Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@('33333333-3333-4333-8333-333333333333');objectIds=@()} }
     Mock Initialize-MaesterCleanupExchange -ModuleName Maester-PreDownCleanup {}
@@ -87,6 +88,23 @@ Describe 'Exact ownership cleanup lifecycle' {
     { Get-MaesterOwnedCleanupPlan -ProjectRoot $fixture.Root -Binding $fixture.Binding } | Should -Throw '*ARM HTTP 403*'
     $global:CleanupFixtureState.DeleteCalls | Should -Be 0
   }
+  It 'stops before checkpoint or DELETE when typed absence is lost after approval' {
+    $plan = Get-MaesterOwnedCleanupPlan -ProjectRoot $fixture.Root -Binding $fixture.Binding
+    $journalPath = Join-Path $fixture.Root '.azure/cleanup-test/maester-setup-ownership.json'
+    $digest = (Get-FileHash -LiteralPath $journalPath).Hash
+    $global:CleanupFixtureState.ArmProofReads = 0
+    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
+      $global:CleanupFixtureState.ArmProofReads++
+      if ($global:CleanupFixtureState.ArmProofReads -eq 1) { return @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
+      return @{StatusCode=404;Value=$null}
+    }
+    { Invoke-MaesterOwnedCleanupPostDown -ProjectRoot $fixture.Root -Binding $fixture.Binding -ApprovedPlanHash $plan.PlanHash } |
+      Should -Throw '*absence could not be verified*'
+    $global:CleanupFixtureState.ArmProofReads | Should -Be 2
+    $global:CleanupFixtureState.DeleteCalls | Should -Be 0
+    (Get-FileHash -LiteralPath $journalPath).Hash | Should -BeExactly $digest
+  }
+
   It 'blocks pending writes before ARM, Graph or Exchange transports' {
     $pending=New-CleanupFixture -Root (Join-Path $TestDrive 'pending') -Pending
     { Get-MaesterOwnedCleanupPlan -ProjectRoot $pending.Root -Binding $pending.Binding } | Should -Throw '*pending operation*'
@@ -561,7 +579,7 @@ Describe 'Owned parent completion and covered mutation checkpoints' {
     } finally { $session.Dispose() }
     $global:CleanupFixtureState=@{AppPresent=$true;RolePresent=$true;Deletes=@();CheckpointPath=(Join-Path $fixture.Root '.azure/cleanup-test/maester-setup-ownership.json');ConfigId=$config.operationId}
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { @{id=$SubscriptionId;tenantId=$TenantId;state='Enabled'} }
-    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;Value=$null} }
+    Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
     Mock Initialize-MaesterCleanupGraph -ModuleName Maester-PreDownCleanup { @{clientIds=@();objectIds=@()} }
     Mock Initialize-MaesterCleanupExchange -ModuleName Maester-PreDownCleanup {}
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
@@ -1173,5 +1191,64 @@ Describe 'External ownership recovery observations' {
     $result = Get-MaesterExternalRecoveryReview -ProjectRoot $fixture.Root -Binding $fixture.Binding
     $result.Observations[0].Observation | Should -BeExactly 'Unresolved'
     ($result | ConvertTo-Json -Depth 4) | Should -Not -Match 'private identifier|66666666'
+  }
+}
+
+
+Describe 'PostDown typed ARM wire absence' {
+  BeforeEach {
+    $fixture = New-CleanupFixture -Root (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+    $fixture.Binding.runtimeResourceId = "$($fixture.Binding.resourceGroupId)/providers/Microsoft.Automation/automationAccounts/worker"
+    $fixture.Binding.runtimePrincipalId = '44444444-4444-4444-8444-444444444444'
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup {}
+    Mock Get-AzCliAccessToken -ModuleName Maester-PreDownCleanup { 'offline-arm-token' }
+    Mock Invoke-WebRequest -ModuleName Maester-PreDownCleanup {
+      $body = if ($Uri -like '*/automationAccounts/worker?*') { $global:CleanupFixtureState.RuntimeBody } else { $global:CleanupFixtureState.GroupBody }
+      @{StatusCode=404;Content=$body;Headers=@{}}
+    }
+    $global:CleanupFixtureState = @{
+      GroupBody = '{"error":{"code":"ResourceGroupNotFound","message":"Synthetic group absence."}}'
+      RuntimeBody = '{"error":{"code":"ResourceNotFound","message":"Synthetic resource absence."}}'
+    }
+  }
+
+  It 'accepts exact typed runtime cases and binds each GET: <code>' -ForEach @(
+    @{code='ResourceNotFound';target='runtime'}
+    @{code='ResourceGroupNotFound';target='group'}
+  ) {
+    $targetId = if ($target -eq 'runtime') { $fixture.Binding.runtimeResourceId } else { $fixture.Binding.resourceGroupId }
+    $global:CleanupFixtureState.RuntimeBody = @{error=@{code=$code;target=$targetId}} | ConvertTo-Json -Compress
+    Test-MaesterCleanupAzureAbsent -Binding $fixture.Binding | Should -BeTrue
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $MaximumRedirection -eq 0 -and $Uri -ceq "https://management.azure.com$($fixture.Binding.resourceGroupId)?api-version=2021-04-01"
+    }
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-PreDownCleanup -Times 1 -Exactly -ParameterFilter {
+      $Method -ceq 'GET' -and $MaximumRedirection -eq 0 -and $Uri -ceq "https://management.azure.com$($fixture.Binding.runtimeResourceId)?api-version=2023-11-01"
+    }
+  }
+
+  It 'rejects ambiguous <leg> 404 wire evidence: <case>' -ForEach @(
+    @{leg='Group';case='empty';body=''}
+    @{leg='Group';case='malformed';body='{"error":'}
+    @{leg='Group';case='unexpected code';body='{"error":{"code":"AuthorizationFailed"}}'}
+    @{leg='Group';case='resource code';body='{"error":{"code":"ResourceNotFound"}}'}
+    @{leg='Group';case='duplicate code';body='{"error":{"code":"AuthorizationFailed","code":"ResourceGroupNotFound"}}'}
+    @{leg='Group';case='mixed envelope';body='{"code":"AuthorizationFailed","error":{"code":"ResourceGroupNotFound"}}'}
+    @{leg='Group';case='foreign target';body='{"error":{"code":"ResourceGroupNotFound","target":"/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/foreign"}}'}
+    @{leg='Runtime';case='generic code';body='{"error":{"code":"NotFound"}}'}
+    @{leg='Runtime';case='array code';body='{"error":{"code":["ResourceNotFound"]}}'}
+    @{leg='Runtime';case='foreign target';body='{"error":{"code":"ResourceNotFound","target":"other-runtime"}}'}
+    @{leg='Runtime';case='case alias';body='{"error":{"Code":"ResourceNotFound"}}'}
+  ) {
+    $global:CleanupFixtureState["${leg}Body"] = $body
+    { Test-MaesterCleanupAzureAbsent -Binding $fixture.Binding } | Should -Throw '*absence*'
+    $reads = if ($leg -eq 'Group') { 1 } else { 2 }
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-PreDownCleanup -Times $reads -Exactly
+  }
+
+  It 'does not use the bound group as absence proof for a runtime under another group' {
+    $fixture.Binding.runtimeResourceId = $fixture.Binding.runtimeResourceId.Replace('/cleanup-test/', '/other/')
+    $global:CleanupFixtureState.RuntimeBody = '{"error":{"code":"ResourceGroupNotFound"}}'
+    { Test-MaesterCleanupAzureAbsent -Binding $fixture.Binding } | Should -Throw '*runtime*absence could not be verified*'
   }
 }

@@ -2,7 +2,7 @@
 param(
   [Parameter(Mandatory)][string]$RepositoryRoot,
   [Parameter(Mandatory)][string]$ProjectRoot,
-  [Parameter(Mandatory)][ValidateSet('PreInteractive','PreInteractiveUnlocked','PrePlan','PreNoJournal','PreDeleted','PreEmpty','PreExplicitHash','PostInteractiveUnavailable','PostMissingContext','PostFreshLogin','PostExistingContext','PostModuleExisting','PostTerminal')][string]$Scenario,
+  [Parameter(Mandatory)][ValidateSet('PreInteractive','PreInteractiveUnlocked','PrePlan','PreNoJournal','PreDeleted','PreEmpty','PreExplicitHash','PostInteractiveUnavailable','PostMissingContext','PostFreshLogin','PostExistingContext','PostModuleExisting','PostTerminal','PostAmbiguousGroup','PostAmbiguousRuntime')][string]$Scenario,
   [ValidateSet('automation-account','function-app','container-app-job','azure-devops')][string]$SolutionName = 'automation-account'
 )
 Set-StrictMode -Version Latest
@@ -18,7 +18,7 @@ $provider=switch ($SolutionName) {
 }
 $runtimeId="$groupId/providers/$provider/runtime"; $lockId="$runtimeId/providers/Microsoft.Authorization/locks/owned-lock"
 $global:DownChildState=@{
-  Tenant=$tenant; Client=$client; Principal=$principal; GroupId=$groupId; RuntimeId=$runtimeId; Group=$null; ArmPresent=$false
+  Scenario=$Scenario; Tenant=$tenant; Client=$client; Principal=$principal; GroupId=$groupId; RuntimeId=$runtimeId; Group=$null; ArmPresent=$false
   Locks=@($lockId); LockDeletes=0; GraphDeletes=0; Connections=@(); Context=$null
   Values=@{AZURE_ENV_NAME='down-child';AZURE_TENANT_ID=$tenant;AZURE_SUBSCRIPTION_ID=$subscription;AZURE_RESOURCE_GROUP='rg-down-child';AZURE_LOCATION='eastus2'}
 }
@@ -55,11 +55,25 @@ Import-Module (Join-Path $hookRoot 'Maester-OwnershipJournal.psm1')
 }
 & (Get-Module Maester-PreDownCleanup) {
   function script:Get-AzCliSubscriptionContext { param($SubscriptionId,$TenantId) }
-  function script:Invoke-MaesterCleanupArmRequest {
-    param($Binding,$Method,$ResourceId,$ApiVersion,$Query)
-    if ($Method -ne 'GET') { throw 'Unexpected ARM authorization mutation.' }
-    $s=$global:DownChildState
-    return @{StatusCode=if($s.ArmPresent){200}else{404};Value=@{id=$ResourceId}}
+  function script:Get-AzCliAccessToken { param($Resource,$SubscriptionId,$TenantId) 'offline-arm-token' }
+  function script:Invoke-RestMethod {
+    param($Method,$Uri,$Headers,[switch]$SkipHttpErrorCheck,$StatusCodeVariable,$ResponseHeadersVariable,$MaximumRedirection,$ErrorAction)
+    if ($Method -cne 'GET' -or -not $global:DownChildState.ArmPresent) { throw 'Unexpected legacy ARM request.' }
+    Set-Variable -Scope 1 -Name $StatusCodeVariable -Value 200
+    Set-Variable -Scope 1 -Name $ResponseHeadersVariable -Value @{}
+    return @{id=$global:DownChildState.GroupId}
+  }
+  function script:Invoke-WebRequest {
+    param($Method,$Uri,$Headers,[switch]$SkipHttpErrorCheck,$MaximumRedirection,$ErrorAction)
+    $state=$global:DownChildState
+    $target=([uri]$Uri).AbsolutePath
+    if ($Method -cne 'GET' -or $MaximumRedirection -ne 0 -or $target -cnotin @($state.GroupId,$state.RuntimeId)) {
+      throw 'Unexpected ARM absence request.'
+    }
+    $code='ResourceGroupNotFound'
+    if (($state.Scenario -ceq 'PostAmbiguousGroup' -and $target -ceq $state.GroupId) -or
+        ($state.Scenario -ceq 'PostAmbiguousRuntime' -and $target -ceq $state.RuntimeId)) { $code='NotFound' }
+    return @{StatusCode=404;Content=(@{error=@{code=$code}} | ConvertTo-Json -Compress);Headers=@{}}
   }
 }
 function global:Get-MgEnvironment { [pscustomobject]@{Name='Global'} }
