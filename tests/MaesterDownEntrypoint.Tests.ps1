@@ -132,7 +132,7 @@ Describe 'Actual canonical down entrypoint in a fresh PowerShell process' {
   }
 
   It 'blocks ambiguous ARM absence in <Scenario> before authentication or journal changes' -ForEach @(
-    @{Scenario='PostAmbiguousGroup'}, @{Scenario='PostAmbiguousRuntime'}
+    @{Scenario='PostAmbiguousGroup'}, @{Scenario='PostAmbiguousRuntime'}, @{Scenario='PostConflictingRuntimeTarget'}
   ) {
     $result=Invoke-DownChild $Scenario
     $result.Success | Should -BeFalse

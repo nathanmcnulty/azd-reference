@@ -2,7 +2,7 @@
 param(
   [Parameter(Mandatory)][string]$RepositoryRoot,
   [Parameter(Mandatory)][string]$ProjectRoot,
-  [Parameter(Mandatory)][ValidateSet('PreInteractive','PreInteractiveUnlocked','PrePlan','PreNoJournal','PreDeleted','PreEmpty','PreExplicitHash','PostInteractiveUnavailable','PostMissingContext','PostFreshLogin','PostExistingContext','PostModuleExisting','PostTerminal','PostAmbiguousGroup','PostAmbiguousRuntime')][string]$Scenario,
+  [Parameter(Mandatory)][ValidateSet('PreInteractive','PreInteractiveUnlocked','PrePlan','PreNoJournal','PreDeleted','PreEmpty','PreExplicitHash','PostInteractiveUnavailable','PostMissingContext','PostFreshLogin','PostExistingContext','PostModuleExisting','PostTerminal','PostAmbiguousGroup','PostAmbiguousRuntime','PostConflictingRuntimeTarget')][string]$Scenario,
   [ValidateSet('automation-account','function-app','container-app-job','azure-devops')][string]$SolutionName = 'automation-account'
 )
 Set-StrictMode -Version Latest
@@ -73,7 +73,11 @@ Import-Module (Join-Path $hookRoot 'Maester-OwnershipJournal.psm1')
     $code='ResourceGroupNotFound'
     if (($state.Scenario -ceq 'PostAmbiguousGroup' -and $target -ceq $state.GroupId) -or
         ($state.Scenario -ceq 'PostAmbiguousRuntime' -and $target -ceq $state.RuntimeId)) { $code='NotFound' }
-    return @{StatusCode=404;Content=(@{error=@{code=$code}} | ConvertTo-Json -Compress);Headers=@{}}
+    $failure = @{code=$code}
+    if ($state.Scenario -ceq 'PostConflictingRuntimeTarget' -and $target -ceq $state.RuntimeId) {
+      $failure = @{code='ResourceNotFound';Keys=@('code');target="$target-other"}
+    }
+    return @{StatusCode=404;Content=(@{error=$failure} | ConvertTo-Json -Compress);Headers=@{}}
   }
 }
 function global:Get-MgEnvironment { [pscustomobject]@{Name='Global'} }
