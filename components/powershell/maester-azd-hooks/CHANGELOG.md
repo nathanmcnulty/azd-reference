@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.4
+
+- Require typed, exact-target ARM absence before PostDown external cleanup, including at each destructive boundary.
+
 ## 4.4.3
 
 - Retain bounded observations of structured resource-group create responses that lack ownership proof, separately from the unresolved Pending receipt.

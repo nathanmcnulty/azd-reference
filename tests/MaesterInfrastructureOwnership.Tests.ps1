@@ -250,7 +250,7 @@ Describe 'Fresh dedicated resource-group ownership' {
       Import-Module (Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Maester-OwnershipJournal.psm1')
       Import-Module (Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Maester-PreDownCleanup.psm1')
       Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup {}
-      Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;Value=$null} }
+      Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup { @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}} }
       function Set-TrialAbsent {
         $arm.GetStatus = 404
         $arm.Group = @{ error = @{ code = 'ResourceGroupNotFound' } }
@@ -370,7 +370,7 @@ Describe 'Fresh dedicated resource-group ownership' {
         $changedReceipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         $changedReceipt.externalSetupStarted = $true
         $changedReceipt | ConvertTo-Json -Depth 15 -Compress | Set-Content -LiteralPath $path
-        @{StatusCode=404;Value=$null}
+        @{StatusCode=404;Value=@{error=@{code='ResourceGroupNotFound'}}}
       }
       $hook = Join-Path $repoRoot 'components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1'
       { & $hook @parameters -Phase PostDown } | Should -Throw '*external*'
