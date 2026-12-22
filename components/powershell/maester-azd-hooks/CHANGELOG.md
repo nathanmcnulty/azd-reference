@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.2-source.postdown231.20261222
+
+- Source-only 3.1.1 maintenance revision for exact-commit synchronization. Require exact, typed PostDown ARM absence using the raw JSON classifier reviewed in Reference #231.
+
 ## 3.1.1 - 2026-10-20
 
 - Stop the interactive down-hook path before owned-lock removal when remaining cleanup records require postdown prompts that this process cannot collect. Preserve read-only plans, terminal journals and explicit noninteractive cleanup calls.
