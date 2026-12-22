@@ -19,7 +19,7 @@ Describe 'Fresh dedicated resource-group ownership' {
     $global:InfrastructureTestState = @{
       Values = @{ AZURE_ENV_NAME = 'fresh'; AZURE_SUBSCRIPTION_ID = $parameters.SubscriptionId; AZURE_TENANT_ID = $parameters.TenantId;
         AZURE_LOCATION = 'eastus2'; AZURE_RESOURCE_GROUP = 'rg-fresh' }
-      GroupId = $groupId; Group = @{ error = @{ code = 'ResourceGroupNotFound' } }; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; WrongId = $false; ArrayCreateId = $false
+      GroupId = $groupId; Group = @{ error = @{ code = 'ResourceGroupNotFound' } }; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; CreateCanceled = $false; WrongId = $false; ArrayCreateId = $false
       ResourceIds = @($resourceId); LockIds = @(); Requests = [Collections.Generic.List[object]]::new(); ReceiptPath = $receiptPath
       ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
     }
@@ -42,6 +42,7 @@ Describe 'Fresh dedicated resource-group ownership' {
       if ($Method -eq 'PUT') {
         $pending = Get-Content -LiteralPath $state.ReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
         if ($pending.state -ne 'Pending' -or $pending.createStatus -ne 0) { throw 'Create occurred before durable pending checkpoint.' }
+        if ($state.CreateCanceled) { throw [OperationCanceledException]::new('Synthetic cancellation after dispatch') }
         if ($state.CreateThrow) { throw 'Synthetic timeout' }
         $state.Group = @{ id = $(if ($state.WrongId) { "$($state.GroupId)-other" } else { $state.GroupId }); tags = $Body.tags; properties = @{ provisioningState = 'Succeeded' } }
         if ($state.ArrayCreateId) { $state.Group.id = @($state.Group.id) }
@@ -618,6 +619,19 @@ Describe 'Fresh dedicated resource-group ownership' {
       $raw | Should -Not -Match ([regex]::Escape("$groupId-other"))
     }
     (Test-MaesterInfrastructureOwnership @parameters).SafeToDelete | Should -BeFalse
+  }
+
+  It 'preserves pending evidence without replay after a canceled create' {
+    $global:InfrastructureTestState.CreateCanceled = $true
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*cancellation after dispatch*'
+    (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
+    "$receiptPath.create-observation" | Should -Not -Exist
+    $digest = (Get-FileHash -LiteralPath $receiptPath).Hash
+    $global:InfrastructureTestState.Requests.Clear()
+    { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*unresolved pending*'
+    $global:InfrastructureTestState.Requests.Count | Should -Be 0
+    (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $digest
+    Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
   It 'does not query or create when a create observation has lost its original receipt' {
