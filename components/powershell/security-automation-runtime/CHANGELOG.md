@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3
+
+- Clean up the invocation-owned directory when hosted input or output directory setup fails.
+
 ## 2.0.2
 
 - Resolve azd environment selectors without case sensitivity, preserve an existing key spelling when writing metadata, and reject duplicate spellings before initialization or publication. Require explicit schedule evidence for hosted publication.
