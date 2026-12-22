@@ -99,6 +99,60 @@ Describe 'Security evidence runtime boundaries' {
             Should -Invoke Invoke-RestMethod -Times 1 -Exactly
         }
     }
+    It 'removes only the owned hosted directory after partial setup fails' {
+        $sentinel = Join-Path $TestDrive 'unrelated.txt'
+        Set-Content -LiteralPath $sentinel 'keep'
+        InModuleScope Azd.SecurityAutomation -Parameters @{ FixtureRoot = $TestDrive } {
+            $script:partialHostedRoot = $null
+            Mock New-Item { [IO.Directory]::CreateDirectory($Path[0]) }
+            Mock New-Item -ParameterFilter { @($Path).Count -eq 2 } {
+                [IO.Directory]::CreateDirectory($Path[0]) | Out-Null
+                $script:partialHostedRoot = Split-Path -Parent $Path[0]
+                throw 'Injected output directory setup failure.'
+            }
+            Mock Get-SecurityBundleProvenance { throw 'Provenance should not be read.' }
+            Mock Invoke-SecurityBlobTransfer { throw 'Storage should not be accessed.' }
+            try {
+                { Invoke-HostedSecurityBundle -BundleRoot $FixtureRoot -ConfigurationPath (Join-Path $FixtureRoot 'unused.json') -Account 'teststorage' } |
+                    Should -Throw '*Injected output directory setup failure*'
+                $script:partialHostedRoot | Should -Not -BeNullOrEmpty
+                Test-Path -LiteralPath $script:partialHostedRoot | Should -BeFalse
+                Should -Invoke Get-SecurityBundleProvenance -Times 0 -Exactly
+                Should -Invoke Invoke-SecurityBlobTransfer -Times 0 -Exactly
+            }
+            finally {
+                if ($script:partialHostedRoot) {
+                    Remove-Item -LiteralPath $script:partialHostedRoot -Recurse -Force -ErrorAction SilentlyContinue
+                    Remove-Variable -Name partialHostedRoot -Scope Script
+                }
+            }
+        }
+        Get-Content -LiteralPath $sentinel | Should -Be 'keep'
+    }
+    It 'preserves a directory when ownership could not be acquired' {
+        InModuleScope Azd.SecurityAutomation -Parameters @{ FixtureRoot = $TestDrive } {
+            $script:unownedHostedRoot = $null
+            Mock New-Item {
+                $script:unownedHostedRoot = $Path[0]
+                [IO.Directory]::CreateDirectory($script:unownedHostedRoot) | Out-Null
+                [IO.File]::WriteAllText((Join-Path $script:unownedHostedRoot 'sentinel.txt'), 'keep')
+                throw 'The invocation directory already exists.'
+            }
+            Mock Get-SecurityBundleProvenance { throw 'Provenance should not be read.' }
+            try {
+                { Invoke-HostedSecurityBundle -BundleRoot $FixtureRoot -ConfigurationPath (Join-Path $FixtureRoot 'unused.json') -Account 'teststorage' } |
+                    Should -Throw '*The invocation directory already exists*'
+                Get-Content -LiteralPath (Join-Path $script:unownedHostedRoot 'sentinel.txt') | Should -Be 'keep'
+                Should -Invoke Get-SecurityBundleProvenance -Times 0 -Exactly
+            }
+            finally {
+                if ($script:unownedHostedRoot) {
+                    Remove-Item -LiteralPath $script:unownedHostedRoot -Recurse -Force -ErrorAction SilentlyContinue
+                    Remove-Variable -Name unownedHostedRoot -Scope Script
+                }
+            }
+        }
+    }
     It 'does not publish a completion marker after a partial upload failure' {
         $root=Join-Path $TestDrive 'partial'
         New-Item -ItemType Directory $root | Out-Null

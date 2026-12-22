@@ -375,8 +375,9 @@ function Invoke-HostedSecurityBundle {
         [Parameter(Mandatory)][string]$Account,[string]$InputContainer='evidence',[string]$OutputContainer='reports')
     $temporary = Join-Path ([IO.Path]::GetTempPath()) ('security-run-'+[guid]::NewGuid().ToString('N'))
     $inputs = Join-Path $temporary 'inputs'; $outputs = Join-Path $temporary 'outputs'
-    New-Item -ItemType Directory -Path $inputs,$outputs -Force | Out-Null
+    New-Item -ItemType Directory -Path $temporary -ErrorAction Stop | Out-Null
     try {
+        New-Item -ItemType Directory -Path $inputs,$outputs -ErrorAction Stop | Out-Null
         $provenance = Get-SecurityBundleProvenance -BundleRoot $BundleRoot -ConfigurationPath $ConfigurationPath
         $config = Get-Content -LiteralPath $ConfigurationPath -Raw | ConvertFrom-Json
         Assert-SecurityRunnerContract -Configuration $config -BundleRoot $BundleRoot
