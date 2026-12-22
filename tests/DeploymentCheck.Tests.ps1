@@ -32,7 +32,7 @@ Describe 'Named deployment check template' {
                 Replace('replace-with-solution-name', 'azd-deployment-check'))
     }
 
-    It 'declares the supported PowerShell floor for both maintained validation hooks' -ForEach @(
+    It 'declares the supported PowerShell floor in both hooks and GUI manifests' -ForEach @(
         @{ Hook = 'skeleton/scripts/Test-Deployment.ps1' }
         @{ Hook = 'examples/deployment-check/scripts/Test-Deployment.ps1' }
     ) {
@@ -42,6 +42,11 @@ Describe 'Named deployment check template' {
             (Join-Path $repositoryRoot $Hook), [ref]$tokens, [ref]$errors)
         $errors.Count | Should -Be 0
         $ast.ScriptRequirements.RequiredPSVersion | Should -Be ([version]'7.6')
+        $project = Split-Path -Parent (Split-Path -Parent $Hook)
+        $gui = Get-Content -LiteralPath (Join-Path $repositoryRoot "$project/azd-gui.json") -Raw | ConvertFrom-Json
+        $tool = @($gui.prerequisites | Where-Object id -CEQ 'pwsh')
+        $tool.Count | Should -Be 1
+        $tool[0].minimumVersion | Should -BeExactly '7.6.0'
     }
 
     It 'is a self-contained locked consumer with no placeholder solution name' {
