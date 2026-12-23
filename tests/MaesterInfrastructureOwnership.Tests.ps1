@@ -21,7 +21,7 @@ Describe 'Fresh dedicated resource-group ownership' {
         AZURE_LOCATION = 'eastus2'; AZURE_RESOURCE_GROUP = 'rg-fresh' }
       GroupId = $groupId; Group = @{ error = @{ code = 'ResourceGroupNotFound' } }; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; CreateCanceled = $false; WrongId = $false; ArrayCreateId = $false
       ResourceIds = @($resourceId); LockIds = @(); Requests = [Collections.Generic.List[object]]::new(); ReceiptPath = $receiptPath
-      CancelInventory = $false; ChangeGroupAfterInventory = $false; ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
+      CancelInventory = $false; ChangeGroupAfterInventory = $false; ContradictoryInventory = $false; ContradictoryGroupAfterInventory = $false; ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
     }
     $script:savedEnvironment = @{}
     foreach ($name in @('AZURE_ENV_NAME', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP')) {
@@ -54,7 +54,12 @@ Describe 'Fresh dedicated resource-group ownership' {
       if ($state.ChangeGroupAfterInventory -and $Path -match '/locks\?') {
         $state.Group.id = "$($state.GroupId)-replaced"
       }
-      if ($Path -match '/providers/Microsoft.Authorization/locks\?') { return @{ StatusCode = 200; Value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }); nextLink = $state.LockNextLink } } }
+      if ($Path -match '/providers/Microsoft.Authorization/locks\?') {
+        $value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }); nextLink = $state.LockNextLink }
+        if ($state.ContradictoryInventory) { $value.error = @{ code = 'InternalServerError' } }
+        if ($state.ContradictoryGroupAfterInventory) { $state.Group.error = @{ code = 'InternalServerError' } }
+        return @{ StatusCode = 200; Value = $value }
+      }
       if ($Path -match '/providers/Microsoft.Authorization/locks/') {
         $id = $Path.Split('?')[0]
         if ($Method -eq 'DELETE') {
@@ -517,6 +522,8 @@ Describe 'Fresh dedicated resource-group ownership' {
     @{ scenario = 'wrong-lock-type'; expected = 'Unresolved'; reads = 3 }
     @{ scenario = 'oversized'; expected = 'Unresolved'; reads = 3 }
     @{ scenario = 'changed-group'; expected = 'Unresolved'; reads = 4 }
+    @{ scenario = 'contradictory-inventory'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'contradictory-group'; expected = 'Unresolved'; reads = 4 }
     @{ scenario = 'pending'; expected = 'UnclassifiedGroup'; reads = 1 }
     @{ scenario = 'missing'; expected = $null; reads = 0 }
   ) {
@@ -539,6 +546,8 @@ Describe 'Fresh dedicated resource-group ownership' {
       'wrong-lock-type' { $arm.LockIds = @($resourceId) }
       oversized { $arm.ResourceIds = @(1..256 | ForEach-Object { "$groupId/providers/Microsoft.Storage/storageAccounts/st$_" }) }
       'changed-group' { $arm.ChangeGroupAfterInventory = $true }
+      'contradictory-inventory' { $arm.ContradictoryInventory = $true }
+      'contradictory-group' { $arm.ContradictoryGroupAfterInventory = $true }
       missing { $snapshot = $null }
     }
     $review = @{

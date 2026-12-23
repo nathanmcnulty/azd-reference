@@ -320,6 +320,7 @@ function Get-MaesterRecoveryObservation {
     # Check that the exact group and original marker still match after both lists.
     $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
     Assert-MaesterInfrastructureGroup $group $Receipt $Context
+    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
     return @{ Status = 'InterruptedInventoryObserved'; Inventory = [pscustomobject]@{
       Classification = 'Unclassified'
       ResourceIds = @($resources | ForEach-Object { $_.id } | Sort-Object)
@@ -798,9 +799,9 @@ function Get-MaesterInfrastructureInventory {
   $response = Invoke-MaesterInfrastructureArm $Context GET $Path
   if ($response.StatusCode -ne 200 -or $response.Value -isnot [Collections.IDictionary] -or
       $response.Value['value'] -isnot [Collections.IList] -or $response.Value['nextLink']) { throw 'Infrastructure inventory is incomplete, paginated, or unavailable. Automatic down is blocked.' }
-  if ($MaximumItems -gt 0 -and ($response.Value['value'].Count -gt $MaximumItems -or
+  if ($MaximumItems -gt 0 -and ($response.Value.Contains('error') -or $response.Value['value'].Count -gt $MaximumItems -or
       ($null -ne $response.Value['nextLink'] -and -not [object]::Equals($response.Value['nextLink'], '')))) {
-    throw 'Infrastructure inventory is over the review limit or has malformed pagination.'
+    throw 'Infrastructure inventory is contradictory, over the review limit, or has malformed pagination.'
   }
   $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($resource in $response.Value['value']) {
