@@ -46,6 +46,15 @@ under [Reference #136](https://github.com/nathanmcnulty/azd-reference/issues/136
 | Proven created group with interrupted provisioning or incomplete inventory | Preserve the creation receipt and old inventory. Keep later discoveries unclassified until reconciled. | Verify the same group incarnation and source hash. Obtain a complete exact inventory and reconcile each object to reviewed infrastructure declarations and recorded setup outcomes under the lifecycle lock. Unknown or unrelated resources, locks, or setup records block a removal plan. |
 | Completed down followed by reprovision of the same named environment | Review a successor generation while retaining the terminal predecessor. | Verify that the exact old group and owned external objects are absent, no pending write or unresolved shared mutation remains, and preserved objects still match the expected boundary. Recheck the selected environment and get explicit approval for the successor. The next up must prove exact group absence and retain the exact create response for that incarnation. A create-or-update response other than the expected 201 does not establish created ownership. |
 
+For an exact `Created` receipt, `Get-MaesterRecoveryReview -ObserveArm
+-IncludeInterruptedInventory` reads the group and both exact inventory lists,
+then rereads the group and checks the original ownership marker again. A
+complete result can contain up to 256 unclassified resource and lock IDs in
+total. Keep the observations private. A failed, canceled, incomplete, or
+over-limit read yields no inventory. The result stays `Blocked` with
+`IncompleteInventory`. Pending and missing receipts cannot enter this branch,
+and the review creates no approval hash, ownership checkpoint, or removal plan.
+
 ## Review and approval contract
 
 A review accepts immutable receipt snapshots, exact identities, and captured

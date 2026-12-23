@@ -21,7 +21,7 @@ Describe 'Fresh dedicated resource-group ownership' {
         AZURE_LOCATION = 'eastus2'; AZURE_RESOURCE_GROUP = 'rg-fresh' }
       GroupId = $groupId; Group = @{ error = @{ code = 'ResourceGroupNotFound' } }; GetStatus = 404; CreateStatus = 201; CreateThrow = $false; CreateCanceled = $false; WrongId = $false; ArrayCreateId = $false
       ResourceIds = @($resourceId); LockIds = @(); Requests = [Collections.Generic.List[object]]::new(); ReceiptPath = $receiptPath
-      ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
+      CancelInventory = $false; ChangeGroupAfterInventory = $false; ContradictoryInventory = $false; ContradictoryGroupAfterInventory = $false; ResourceNextLink = ''; LockNextLink = ''; LockLevel = 'CanNotDelete'; DeleteThrow = $false; DeletePersists = $false; UnlistedExactLock = $false
     }
     $script:savedEnvironment = @{}
     foreach ($name in @('AZURE_ENV_NAME', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_RESOURCE_GROUP')) {
@@ -50,7 +50,16 @@ Describe 'Fresh dedicated resource-group ownership' {
         return @{ StatusCode = $state.CreateStatus; Value = $state.Group }
       }
       if ($Path -match '/resources\?') { return @{ StatusCode = 200; Value = @{ value = @($state.ResourceIds | ForEach-Object { @{ id = $_ } }); nextLink = $state.ResourceNextLink } } }
-      if ($Path -match '/providers/Microsoft.Authorization/locks\?') { return @{ StatusCode = 200; Value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }); nextLink = $state.LockNextLink } } }
+      if ($state.CancelInventory -and $Path -match '/locks\?') { throw [OperationCanceledException]::new('Synthetic inventory cancellation') }
+      if ($state.ChangeGroupAfterInventory -and $Path -match '/locks\?') {
+        $state.Group.id = "$($state.GroupId)-replaced"
+      }
+      if ($Path -match '/providers/Microsoft.Authorization/locks\?') {
+        $value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }); nextLink = $state.LockNextLink }
+        if ($state.ContradictoryInventory) { $value.error = @{ code = 'InternalServerError' } }
+        if ($state.ContradictoryGroupAfterInventory) { $state.Group.error = @{ code = 'InternalServerError' } }
+        return @{ StatusCode = 200; Value = $value }
+      }
       if ($Path -match '/providers/Microsoft.Authorization/locks/') {
         $id = $Path.Split('?')[0]
         if ($Method -eq 'DELETE') {
@@ -501,6 +510,76 @@ Describe 'Fresh dedicated resource-group ownership' {
     $result.ArmObservation | Should -BeExactly $observation
     $arm.Requests.Count | Should -BeGreaterThan 0
     foreach ($request in $arm.Requests) { $request.Method | Should -BeExactly 'GET' }
+  }
+
+  It 'reviews interrupted inventory <scenario> twice without replay or receipt changes' -ForEach @(
+    @{ scenario = 'complete'; expected = 'InterruptedInventoryObserved'; reads = 4 }
+    @{ scenario = 'empty'; expected = 'InterruptedInventoryObserved'; reads = 4 }
+    @{ scenario = 'paged'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'bad-continuation'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'canceled'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'unbound'; expected = 'Unresolved'; reads = 2 }
+    @{ scenario = 'wrong-lock-type'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'oversized'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'changed-group'; expected = 'Unresolved'; reads = 4 }
+    @{ scenario = 'contradictory-inventory'; expected = 'Unresolved'; reads = 3 }
+    @{ scenario = 'contradictory-group'; expected = 'Unresolved'; reads = 4 }
+    @{ scenario = 'contradictory-initial-group'; expected = 'Unresolved'; reads = 1 }
+    @{ scenario = 'pending'; expected = 'UnclassifiedGroup'; reads = 1 }
+    @{ scenario = 'missing'; expected = $null; reads = 0 }
+  ) {
+    $arm = $global:InfrastructureTestState
+    if ($scenario -eq 'pending') { $arm.CreateStatus = 200 }
+    if ($scenario -eq 'pending') { { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw }
+    else { Initialize-MaesterInfrastructureOwnership @parameters | Out-Null }
+    $snapshot = [IO.File]::ReadAllBytes($receiptPath)
+    $digest = (Get-FileHash -LiteralPath $receiptPath).Hash
+    $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    $group = $arm.Group.Clone()
+    $group.tags = $arm.Group.tags.Clone()
+    $arm.LockIds = @($lockId)
+    switch ($scenario) {
+      empty { $arm.ResourceIds = @(); $arm.LockIds = @() }
+      paged { $arm.LockNextLink = 'https://example.invalid/next' }
+      'bad-continuation' { $arm.LockNextLink = $false }
+      canceled { $arm.CancelInventory = $true }
+      unbound { $arm.ResourceIds = @("$groupId-foreign/providers/Microsoft.Storage/storageAccounts/other") }
+      'wrong-lock-type' { $arm.LockIds = @($resourceId) }
+      oversized { $arm.ResourceIds = @(1..256 | ForEach-Object { "$groupId/providers/Microsoft.Storage/storageAccounts/st$_" }) }
+      'changed-group' { $arm.ChangeGroupAfterInventory = $true }
+      'contradictory-inventory' { $arm.ContradictoryInventory = $true }
+      'contradictory-group' { $arm.ContradictoryGroupAfterInventory = $true }
+      'contradictory-initial-group' { $group.error = @{ code = 'InternalServerError' } }
+      missing { $snapshot = $null }
+    }
+    $review = @{
+      Snapshot = $snapshot; EnvironmentName = $parameters.EnvironmentName; SolutionName = $parameters.SolutionName
+      TenantId = $parameters.TenantId; SubscriptionId = $parameters.SubscriptionId; ResourceGroupName = 'rg-fresh'
+      OwnershipId = $receipt.ownershipId; SourceHash = $receipt.sourceHash
+    }
+    foreach ($attempt in 1..2) {
+      $arm.Group = $group.Clone()
+      $arm.Group.tags = $group.tags.Clone()
+      $arm.Requests.Clear()
+      $result = Get-MaesterRecoveryReview @review -ObserveArm -IncludeInterruptedInventory
+      $result.Status | Should -BeExactly 'Blocked'
+      $reason = switch ($scenario) { pending { 'UncertainCreate' }; missing { 'MissingReceipt' }; default { 'IncompleteInventory' } }
+      $result.Reason | Should -BeExactly $reason
+      $result.ArmObservation | Should -BeExactly $expected
+      if ($expected -eq 'InterruptedInventoryObserved') {
+        $result.ObservedInventory.Classification | Should -BeExactly 'Unclassified'
+        $result.ObservedInventory.ResourceIds | Should -Be @($arm.ResourceIds)
+        $result.ObservedInventory.LockIds | Should -Be @($arm.LockIds)
+        $arm.Requests[0].Path | Should -BeExactly $arm.Requests[3].Path
+      } else {
+        $result.PSObject.Properties.Name | Should -Not -Contain 'ObservedInventory'
+      }
+      $arm.Requests.Count | Should -Be $reads
+      foreach ($request in $arm.Requests) { $request.Method | Should -BeExactly 'GET' }
+      (Get-FileHash -LiteralPath $receiptPath).Hash | Should -BeExactly $digest
+      "$receiptPath.generation" | Should -Not -Exist
+      "$receiptPath.terminal" | Should -Not -Exist
+    }
   }
 
   It 'reviews <state> twice without replay or checkpoint changes' -ForEach @(

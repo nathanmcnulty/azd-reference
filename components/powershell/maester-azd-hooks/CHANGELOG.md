@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.6
+
+- Add opt-in, read-only inventory review for a proven created group whose infrastructure receipt remains incomplete. Observed IDs remain unclassified.
+
 ## 4.4.5
 
 - Validate PostDown absence directly from raw ARM JSON so provider fields cannot hide a conflicting envelope or target.

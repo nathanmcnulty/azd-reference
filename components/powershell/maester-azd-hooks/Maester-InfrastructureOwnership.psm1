@@ -250,8 +250,10 @@ function Get-MaesterRecoveryReview {
     [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9_.()-]{1,90}\z')][string]$ResourceGroupName,
     [Parameter(Mandatory)][guid]$OwnershipId,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash,
-    [switch]$ObserveArm
+    [switch]$ObserveArm,
+    [switch]$IncludeInterruptedInventory
   )
+  if ($IncludeInterruptedInventory -and -not $ObserveArm) { throw 'Interrupted inventory requires an explicit ARM observation.' }
   $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingReceipt'; SnapshotSha256 = $null }
   if ($null -eq $Snapshot) { return [pscustomobject]$result }
   if ($Snapshot.Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
@@ -283,7 +285,9 @@ function Get-MaesterRecoveryReview {
   }
   if ($ObserveArm -and $result.Reason -ne 'EvidenceConflict') {
     try {
-      $result.ArmObservation = Get-MaesterRecoveryObservation $context $receipt
+      $observation = Get-MaesterRecoveryObservation $context $receipt -IncludeInterruptedInventory:$IncludeInterruptedInventory
+      $result.ArmObservation = $observation.Status
+      if ($observation.ContainsKey('Inventory')) { $result.ObservedInventory = $observation.Inventory }
     } catch {
       $result.ArmObservation = 'Unresolved'
     }
@@ -292,31 +296,52 @@ function Get-MaesterRecoveryReview {
 }
 
 function Get-MaesterRecoveryObservation {
-  param($Context, $Receipt)
+  param($Context, $Receipt, [switch]$IncludeInterruptedInventory)
   $binding = $Context.binding
   Get-AzCliSubscriptionContext -TenantId $binding.tenantId -SubscriptionId $binding.subscriptionId | Out-Null
   $id = $binding.resourceGroupId
   $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
   if (Test-MaesterInfrastructureGroupAbsent $group) {
-    return 'GroupAbsent'
+    return @{ Status = 'GroupAbsent' }
   }
   Assert-MaesterInfrastructureGroup $group $Receipt $Context
-  if ($Receipt.state -ne 'Ready') { return 'UnclassifiedGroup' }
+  $observeInterrupted = $IncludeInterruptedInventory -and $Receipt.state -ceq 'Created'
+  if ($Receipt.state -ne 'Ready' -and -not $observeInterrupted) { return @{ Status = 'UnclassifiedGroup' } }
 
-  $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01"
-  $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01"
+  $limit = @{}
+  if ($observeInterrupted) {
+    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
+    $limit.MaximumItems = 256
+  }
+  $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01" @limit
+  $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01" @limit
+  if ($observeInterrupted) {
+    if ($resources.Count + $locks.Count -gt 256) { throw 'Interrupted inventory exceeds the review limit.' }
+    foreach ($lock in $locks) {
+      if ($lock.id -notmatch '/providers/Microsoft[.]Authorization/locks/[^/]+\z') { throw 'Interrupted lock inventory is malformed.' }
+    }
+    # Check that the exact group and original marker still match after both lists.
+    $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
+    Assert-MaesterInfrastructureGroup $group $Receipt $Context
+    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
+    return @{ Status = 'InterruptedInventoryObserved'; Inventory = [pscustomobject]@{
+      Classification = 'Unclassified'
+      ResourceIds = @($resources | ForEach-Object { $_.id } | Sort-Object)
+      LockIds = @($locks | ForEach-Object { $_.id } | Sort-Object)
+    } }
+  }
   foreach ($lock in $locks) {
     if ($lock.properties -isnot [Collections.IDictionary] -or
-        -not [object]::Equals($lock.properties['level'], 'CanNotDelete')) { return 'LockDrift' }
+        -not [object]::Equals($lock.properties['level'], 'CanNotDelete')) { return @{ Status = 'LockDrift' } }
   }
   $expectedResources = @($Receipt.resourceIds | Where-Object { $_ -notin $Receipt.lockIds })
   $expectedLocks = @($Receipt.lockIds | Where-Object { $Receipt.lockStates[$_] -eq 'Present' })
   $comparer = [StringComparer]::OrdinalIgnoreCase
   $resourceSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedResources, $comparer)
   $lockSet = [Collections.Generic.HashSet[string]]::new([string[]]$expectedLocks, $comparer)
-  if (-not $lockSet.SetEquals([string[]]@($locks | ForEach-Object { $_.id }))) { return 'LockDrift' }
-  if (-not $resourceSet.SetEquals([string[]]@($resources | ForEach-Object { $_.id }))) { return 'ResourceDrift' }
-  return 'ListedIdsMatch'
+  if (-not $lockSet.SetEquals([string[]]@($locks | ForEach-Object { $_.id }))) { return @{ Status = 'LockDrift' } }
+  if (-not $resourceSet.SetEquals([string[]]@($resources | ForEach-Object { $_.id }))) { return @{ Status = 'ResourceDrift' } }
+  return @{ Status = 'ListedIdsMatch' }
 }
 
 function Test-MaesterInfrastructureGroupAbsent {
@@ -773,10 +798,14 @@ function Complete-MaesterInfrastructureOwnership {
 }
 
 function Get-MaesterInfrastructureInventory {
-  param($Context, [string]$Path)
+  param($Context, [string]$Path, [int]$MaximumItems)
   $response = Invoke-MaesterInfrastructureArm $Context GET $Path
   if ($response.StatusCode -ne 200 -or $response.Value -isnot [Collections.IDictionary] -or
       $response.Value['value'] -isnot [Collections.IList] -or $response.Value['nextLink']) { throw 'Infrastructure inventory is incomplete, paginated, or unavailable. Automatic down is blocked.' }
+  if ($MaximumItems -gt 0 -and ($response.Value.Contains('error') -or $response.Value['value'].Count -gt $MaximumItems -or
+      ($null -ne $response.Value['nextLink'] -and -not [object]::Equals($response.Value['nextLink'], '')))) {
+    throw 'Infrastructure inventory is contradictory, over the review limit, or has malformed pagination.'
+  }
   $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($resource in $response.Value['value']) {
     if ($resource -isnot [Collections.IDictionary]) { throw 'Infrastructure inventory contains a malformed resource.' }
