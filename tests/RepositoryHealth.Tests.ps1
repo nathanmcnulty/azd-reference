@@ -57,7 +57,10 @@ Describe 'Repository health evidence' {
     }
 
     It 'retains missing checkouts and withholds evidence for mismatched origins' {
-        $rows.Count | Should -Be 24
+        $rows.Count | Should -Be 25
+        $gui = $rows | Where-Object repository -eq 'nathanmcnulty/azd-gui'
+        $gui.checkoutState | Should -Be 'unavailable'
+        $gui.committedBaseline | Should -Be 'unavailable'
         $mismatch = $rows | Where-Object repository -eq 'nathanmcnulty/azd-pim'
         $mismatch.checkoutState | Should -Be 'origin-mismatch'
         $mismatch.worktree | Should -Be 'unavailable'
