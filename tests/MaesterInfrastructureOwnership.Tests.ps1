@@ -524,6 +524,7 @@ Describe 'Fresh dedicated resource-group ownership' {
     @{ scenario = 'changed-group'; expected = 'Unresolved'; reads = 4 }
     @{ scenario = 'contradictory-inventory'; expected = 'Unresolved'; reads = 3 }
     @{ scenario = 'contradictory-group'; expected = 'Unresolved'; reads = 4 }
+    @{ scenario = 'contradictory-initial-group'; expected = 'Unresolved'; reads = 1 }
     @{ scenario = 'pending'; expected = 'UnclassifiedGroup'; reads = 1 }
     @{ scenario = 'missing'; expected = $null; reads = 0 }
   ) {
@@ -548,6 +549,7 @@ Describe 'Fresh dedicated resource-group ownership' {
       'changed-group' { $arm.ChangeGroupAfterInventory = $true }
       'contradictory-inventory' { $arm.ContradictoryInventory = $true }
       'contradictory-group' { $arm.ContradictoryGroupAfterInventory = $true }
+      'contradictory-initial-group' { $group.error = @{ code = 'InternalServerError' } }
       missing { $snapshot = $null }
     }
     $review = @{

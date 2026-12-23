@@ -309,7 +309,10 @@ function Get-MaesterRecoveryObservation {
   if ($Receipt.state -ne 'Ready' -and -not $observeInterrupted) { return @{ Status = 'UnclassifiedGroup' } }
 
   $limit = @{}
-  if ($observeInterrupted) { $limit.MaximumItems = 256 }
+  if ($observeInterrupted) {
+    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
+    $limit.MaximumItems = 256
+  }
   $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01" @limit
   $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01" @limit
   if ($observeInterrupted) {
