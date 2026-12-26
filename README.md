@@ -5,7 +5,16 @@ Canonical standards, reusable components, and synchronization tooling for the
 
 This repository is an authoring source, not a deployment dependency. Every
 published `azd` template must remain self-contained after `azd init`, even when
-this private repository is unavailable.
+this repository is unavailable.
+
+## Start a solution
+
+Run `./tooling/New-AzdSolution.ps1 -Name azd-example -Destination ../azd-example`
+from a clean reference checkout. The destination must be new. Use `-CliOnly`
+to omit the GUI manifest. Review the sample infrastructure and permissions,
+replace sample checks with real ones and add administrator instructions before
+publishing. See [maintaining solutions](docs/solution-maintenance.md) and the
+[optional Paseo skill](skills/azd-maintain/SKILL.md).
 
 ## Requirements and validation
 

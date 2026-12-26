@@ -1,5 +1,16 @@
 #Requires -Version 7.6
 
+<#
+.SYNOPSIS
+Copies a Reference component into a standalone solution and updates its lock.
+
+.EXAMPLE
+./tooling/Sync-AzdComponent.ps1 -Component azure-monitor-scheduled-query-notifications -Version 0.1.0 -TargetPath ../azd-pim
+
+Selects the local component/azure-monitor-scheduled-query-notifications/v0.1.0 tag
+and records its resolved commit SHA in azd-components.lock.json.
+Pass -Revision with the commit SHA when adopting a release verified against that commit.
+#>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium', DefaultParameterSetName = 'Head')]
 param(
     [Parameter(Mandatory)]

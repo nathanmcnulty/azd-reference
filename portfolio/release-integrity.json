@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/release-integrity.schema.json",
   "schemaVersion": "1.1",
-  "scope": "public azd repositories",
+  "scope": "signed Reference component releases and registered desktop artifacts",
   "enforcement": "migration",
   "securityPolicy": {
     "path": "SECURITY.md",

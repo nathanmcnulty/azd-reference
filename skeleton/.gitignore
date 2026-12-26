@@ -1,3 +1,5 @@
 .azd/
 reports/
 TestResults/
+.azure/
+.env
