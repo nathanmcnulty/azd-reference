@@ -54,6 +54,10 @@ Describe 'Compiled security host boundaries' {
 
     It 'defaults to no hosted resources and binds scheduling to the lowercase package hash' {
         $template.parameters.computeMode.defaultValue | Should -BeExactly 'none'
+        $template.parameters.automationRunbookName.defaultValue | Should -BeExactly 'Invoke-SecurityReview'
+        $template.parameters.automationScheduleName.defaultValue | Should -BeExactly 'SecurityReviewSixHourly'
+        $template.parameters.scheduleIntervalHours.defaultValue | Should -Be 6
+        $template.parameters.scheduleEnabled.defaultValue | Should-BeFalse
         $template.variables.hosted | Should -BeExactly "[not(equals(parameters('computeMode'), 'none'))]"
         $template.variables.bundleHashValid | Should -Match "contains\('0123456789abcdef'"
         $template.variables.effectiveScheduleEnabled | Should -Match "parameters\('scheduleEnabled'\)"
