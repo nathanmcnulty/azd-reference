@@ -15,7 +15,7 @@ state; the union of optional requirements is not a grant recommendation.
 
 Current main manifests classify `deployment-validation@1.1.1` as stable;
 `notification-contracts@1.0.0`, `graph-delegated-authentication@0.1.1`,
-`maester-azd-hooks@0.1.6`, `maester-report-webapp@0.1.1`,
+`maester-azd-hooks@0.1.6`, `maester-report-webapp@0.2.0`,
 `azure-monitor-scheduled-query-notifications@0.1.0` and
 `flex-scheduled-poller-host@0.2.0`, `intune-remediations@0.1.6`,
 `security-automation-runtime@0.1.7` and `security-automation-host@0.1.5` as pilots; and
@@ -170,8 +170,26 @@ host-specific runners and provisioning behavior:
   environment write. It does not query or create groups, verify directory-object
   properties, or change Graph permissions; the disabled path does not require or
   persist a group ID.
-- `maester-report-webapp@0.1.1` carries the optional report web app resources,
+- `maester-report-webapp@0.2.0` carries the optional report web app resources,
   publishing controls, host identity permission, tags, and delete lock.
+
+The Linux report host selects [App Service Node.js 26 LTS](https://azure.github.io/AppService/2026/11/11/dotnet11-python315-node26-ga.html)
+with `NODE|26`. Azure manages the patch version. Node 26.15.1 is the local
+test runtime. The [built-in PM2 process manager](https://learn.microsoft.com/en-us/azure/app-service/configure-language-nodejs#configure-nodejs-server)
+serves the published static files from `/home/site/wwwroot` in the foreground
+with SPA fallback. The startup command reads `PORT` from App Service, so it
+does not depend on PM2's default port. It requires no package install,
+Corepack, Python, global Application Insights SDK or GNU-specific shell tools
+on the leaner Ubuntu 26.04 image. Verify the managed image's PM2 and port
+binding during separate host qualification.
+
+The Bicep path, inputs and outputs are unchanged. The SKU remains caller
+controlled, including `B1` when selected and `F1` when omitted. Azure
+Automation, Azure DevOps, Container Apps Job and Function App still lock
+the report module at `0.1.1`. Adoption requires a separately reviewed sync
+of the managed file and lock to an immutable Reference revision. This
+source change leaves their locks, desired versions, Caddy deployments and
+the Static Web Apps managed API runtime (`node:22`) untouched.
 
 Maester module execution is pinned independently to the stable `2.2.0` release.
 All four standalone hosts now pin `maester-azd-hooks@0.1.6` to immutable
