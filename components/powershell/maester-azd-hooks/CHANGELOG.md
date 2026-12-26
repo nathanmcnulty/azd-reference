@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.5.2
+
+- Propose an explicit first-install Automation journal for the reviewed 2.2.0 grant plan and the exact unused Ready receipt. Hold both lifecycle locks through setup. No adoption, recovery or deletion authority is added.
+
+## 4.5.1
+
+- Separate Function Review and Apply planner modes from common sessions. Require the reviewed first-generation receipt ID, locked journal and approved assignment tuple for each Function request. The lifecycle hold remains.
+
+## 4.5.0
+
+- Propose an explicit Function-only Maester 2.2.0 managed identity contract with five reads, optional mail, verified setup session, independent approval and journal requirements. The shared profiles remain unchanged. This path requires graph-delegated-authentication 1.2.0.
+
 ## 4.4.8
 
 - Review an optional create observation against the original Pending receipt. Report the current group marker separately and retain the block on every recovery action.

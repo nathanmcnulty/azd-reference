@@ -854,12 +854,18 @@ function Initialize-MaesterInfrastructureOwnership {
 function Complete-MaesterInfrastructureOwnership {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
-    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName)
-  $context = Resolve-MaesterInfrastructureContext @PSBoundParameters
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
+    [switch]$AutomationFirstInstall)
+  $target = @{} + $PSBoundParameters
+  $target.Remove('AutomationFirstInstall')
+  if ($AutomationFirstInstall -and $SolutionName -cne 'automation-account') { throw 'Automation first install requires its own solution.' }
+  $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
     $receipt = Read-MaesterInfrastructureReceipt $session
     if (-not $receipt) { Write-Warning 'No fresh infrastructure ownership receipt exists; automatic down remains blocked.'; return }
+    if ($AutomationFirstInstall -and ($session.generation -or $receipt.externalSetupStarted -or
+        (Test-Path -LiteralPath "$($session.path).terminal"))) { throw 'Fresh Automation requires unused first-generation proof.' }
     if ($receipt.state -eq 'Pending') { throw 'Unresolved resource-group creation cannot be finalized from deployment outputs.' }
     if ($receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Infrastructure source changed after resource-group ownership capture.' }
     $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
@@ -884,6 +890,10 @@ function Complete-MaesterInfrastructureOwnership {
     if ($receipt.state -ne 'Ready') {
       $receipt.resourceIds = @($resources); $receipt.lockIds = @($locks); $receipt.lockStates = @{}
       foreach ($id in $locks) { $receipt.lockStates[$id] = 'Present' }
+    }
+    elseif ($AutomationFirstInstall) {
+      # Do not reserialize the reviewed Ready snapshot, even on a repeated plan.
+      return
     }
     # Repeated completion must not erase pending or removed lock history.
     $receipt.state = 'Ready'
@@ -991,9 +1001,11 @@ function Unlock-MaesterInfrastructureLocks {
 function Register-MaesterExternalSetupStarted {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
-    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [guid]$ExpectedInfrastructureOwnershipId = [guid]::Empty)
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName, [guid]$ExpectedInfrastructureOwnershipId = [guid]::Empty,
+    [string]$ExpectedFunctionOwnershipId)
   $target = @{} + $PSBoundParameters
   $target.Remove('ExpectedInfrastructureOwnershipId')
+  $target.Remove('ExpectedFunctionOwnershipId')
   $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
@@ -1001,6 +1013,11 @@ function Register-MaesterExternalSetupStarted {
     if ($session.generation -and $ExpectedInfrastructureOwnershipId -eq [guid]::Empty) { throw 'External setup requires generation-aware setup journal binding.' }
     if (-not $session.generation -and $ExpectedInfrastructureOwnershipId -ne [guid]::Empty) { throw 'The approved setup generation is no longer selected.' }
     $receipt = Read-MaesterInfrastructureReceipt $session
+    if ($PSBoundParameters.ContainsKey('ExpectedFunctionOwnershipId') -and
+        ($SolutionName -cne 'function-app' -or $session.generation -or -not $receipt -or $receipt.externalSetupStarted -or
+         $receipt.ownershipId -cne $ExpectedFunctionOwnershipId -or $ExpectedFunctionOwnershipId -ceq [guid]::Empty.ToString())) {
+      throw 'Function setup requires the reviewed unused first-generation marker.'
+    }
     if (-not $receipt) {
       Write-Warning 'External setup is untracked by an infrastructure receipt. Automatic down remains blocked.'
       return [pscustomobject]@{ Tracked = $false; ExternalSetupStarted = $false }
@@ -1079,23 +1096,38 @@ function Complete-MaesterInfrastructureDown {
 function Resolve-MaesterInfrastructureBinding {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName,
-    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName)
-  $context = Resolve-MaesterInfrastructureContext @PSBoundParameters
+    [Parameter(Mandatory)][string]$SolutionName, [string]$TenantId, [string]$SubscriptionId, [string]$ResourceGroupName,
+    [switch]$AutomationFirstInstall)
+  $target = @{} + $PSBoundParameters
+  $target.Remove('AutomationFirstInstall')
+  if ($AutomationFirstInstall -and $SolutionName -cne 'automation-account') { throw 'Automation first install requires its own solution.' }
+  $context = Resolve-MaesterInfrastructureContext @target
   $session = Open-MaesterInfrastructureReceipt $context
   try {
-    $receipt = Read-MaesterInfrastructureReceipt $session
+    if ($AutomationFirstInstall) {
+      $snapshot = Read-MaesterInfrastructureReceipt $session -IncludeSnapshot
+      if (!$snapshot) { throw 'A complete infrastructure ownership receipt is required.' }
+      $receipt = $snapshot.Receipt
+      if ($session.generation -or $receipt.externalSetupStarted -or $receipt.lockIds.Count -eq 0 -or
+          @($receipt.lockStates.Values | Where-Object { $_ -cne 'Present' }).Count -or
+          $receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) {
+        throw 'Automation requires an unused first-generation receipt with intact locks and sources.'
+      }
+    } else { $receipt = Read-MaesterInfrastructureReceipt $session }
     if (-not $receipt -or $receipt.state -ne 'Ready') { throw 'A complete infrastructure ownership receipt is required.' }
     $terminalDown = Test-Path -LiteralPath "$($session.path).terminal"
     if ($terminalDown) {
       $journalLock = Open-MaesterGenerationJournalLock $session
       try { $null = Get-MaesterGenerationPredecessor $session } finally { $journalLock.Dispose() }
     }
-    return [pscustomobject]@{
+    $result = [pscustomobject]@{
       EnvironmentName = $receipt.binding.environmentName; SolutionName = $receipt.binding.solutionName;
       TenantId = $receipt.binding.tenantId; SubscriptionId = $receipt.binding.subscriptionId;
       ResourceGroupId = $receipt.binding.resourceGroupId; ResourceGroupName = $context.resourceGroupName; TerminalDown = $terminalDown; OwnershipId = $receipt.ownershipId;
       InfrastructureOwnershipId = if ($session.generation) { $receipt.ownershipId }; OwnedResourceIds = @($receipt.resourceIds); OwnedLockIds = @($receipt.lockIds); State = $receipt.state; ExternalSetupStarted = $receipt.externalSetupStarted
     }
+    if ($AutomationFirstInstall) { $result | Add-Member -NotePropertyName AutomationReceiptSha256 -NotePropertyValue $snapshot.Sha256 }
+    return $result
   } finally { $session.lock.Dispose() }
 }
 
