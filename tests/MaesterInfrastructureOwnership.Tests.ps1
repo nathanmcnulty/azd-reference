@@ -49,13 +49,18 @@ Describe 'Fresh dedicated resource-group ownership' {
         $state.GetStatus = 200
         return @{ StatusCode = $state.CreateStatus; Value = $state.Group }
       }
-      if ($Path -match '/resources\?') { return @{ StatusCode = 200; Value = @{ value = @($state.ResourceIds | ForEach-Object { @{ id = $_ } }); nextLink = $state.ResourceNextLink } } }
+      if ($Path -match '/resources\?') {
+        $value = @{ value = @($state.ResourceIds | ForEach-Object { @{ id = $_ } }) }
+        if ($state.ResourceNextLink -cne '') { $value.nextLink = $state.ResourceNextLink }
+        return @{ StatusCode = 200; Value = $value }
+      }
       if ($state.CancelInventory -and $Path -match '/locks\?') { throw [OperationCanceledException]::new('Synthetic inventory cancellation') }
       if ($state.ChangeGroupAfterInventory -and $Path -match '/locks\?') {
         $state.Group.id = "$($state.GroupId)-replaced"
       }
       if ($Path -match '/providers/Microsoft.Authorization/locks\?') {
-        $value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }); nextLink = $state.LockNextLink }
+        $value = @{ value = @($state.LockIds | ForEach-Object { @{ id = $_; properties = @{ level = $state.LockLevel } } }) }
+        if (-not [object]::Equals($state.LockNextLink, '')) { $value.nextLink = $state.LockNextLink }
         if ($state.ContradictoryInventory) { $value.error = @{ code = 'InternalServerError' } }
         if ($state.ContradictoryGroupAfterInventory) { $state.Group.error = @{ code = 'InternalServerError' } }
         return @{ StatusCode = 200; Value = $value }
@@ -73,6 +78,23 @@ Describe 'Fresh dedicated resource-group ownership' {
         return @{ StatusCode = 404; Value = $null }
       }
       return @{ StatusCode = $state.GetStatus; Value = $state.Group }
+    }
+    function Assert-UnknownCreateReview {
+      $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+      $bytes = [IO.File]::ReadAllBytes($receiptPath)
+      $review = $parameters.Clone()
+      $review.Remove('ProjectRoot')
+      $review.ResourceGroupName = 'rg-fresh'
+      $review.OwnershipId = $receipt.ownershipId
+      $review.SourceHash = $receipt.sourceHash
+      $count = $global:InfrastructureTestState.Requests.Count
+      $result = Get-MaesterRecoveryReview @review -Snapshot $bytes
+      $result.Status | Should -BeExactly 'Blocked'
+      $result.Reason | Should -BeExactly 'UncertainCreate'
+      $result.CreateObservation.Status | Should -BeExactly 'Missing'
+      $global:InfrastructureTestState.Requests.Count | Should -Be $count
+      "$receiptPath.create-observation" | Should -Not -Exist
+      (Get-FileHash $receiptPath).Hash.ToLowerInvariant() | Should -BeExactly $result.SnapshotSha256
     }
     function Complete-TestInfrastructure {
       param([switch]$WithLocks)
@@ -478,6 +500,155 @@ Describe 'Fresh dedicated resource-group ownership' {
     }
   }
 
+  Context 'Read-only Pending evidence' {
+    BeforeEach {
+      $script:arm = $global:InfrastructureTestState
+      $arm.CreateStatus = 200
+      { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*201 Created*'
+      $arm.Requests.Clear()
+      $arm.ReviewContexts = 0
+      Mock Get-AzCliSubscriptionContext -ModuleName Maester-InfrastructureOwnership { $global:InfrastructureTestState.ReviewContexts++ }
+      $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+      $script:review = @{
+        Snapshot = [IO.File]::ReadAllBytes($receiptPath)
+        CreateObservationSnapshot = [IO.File]::ReadAllBytes("$receiptPath.create-observation")
+        EnvironmentName = 'fresh'; SolutionName = 'function-app'; ResourceGroupName = 'rg-fresh'
+        TenantId = $parameters.TenantId; SubscriptionId = $parameters.SubscriptionId
+        OwnershipId = $receipt.ownershipId; SourceHash = $receipt.sourceHash
+      }
+      $script:original = [Text.Encoding]::UTF8.GetString($review.CreateObservationSnapshot)
+      Set-Content (Join-Path (Split-Path $receiptPath) 'maester-setup-ownership.json') 'protected journal'
+      function Get-TestEvidence {
+        Get-ChildItem $root -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
+          "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName).Hash)"
+        }
+      }
+      $script:before = @(Get-TestEvidence)
+    }
+    AfterEach {
+      @(Get-TestEvidence) | Should -Be $before
+      @($arm.Requests | Where-Object Method -ne 'GET').Count | Should -Be 0
+    }
+
+    It 'reports the original <case> without promoting Pending or calling ARM' -ForEach @(
+      @{ case = 'race'; status = 200; exact = $true }
+      @{ case = 'unknown status'; status = $null; exact = $true }
+      @{ case = 'wrong ID'; status = 201; exact = $false }
+    ) {
+      $value = $original | ConvertFrom-Json -AsHashtable
+      $value.httpStatus = $status
+      $value.returnedExactGroupId = $value.returnedExactOwnershipMarker = $exact
+      if ($case -ne 'race') { $review.CreateObservationSnapshot = [Text.Encoding]::UTF8.GetBytes(($value | ConvertTo-Json)) }
+      foreach ($attempt in 1..2) {
+        $result = Get-MaesterRecoveryReview @review
+        $result.Status | Should -BeExactly 'Blocked'
+        $result.Reason | Should -BeExactly 'UncertainCreate'
+        $result.CreateObservation.Status | Should -BeExactly 'Usable'
+        $result.CreateObservation.HttpStatus | Should -Be $status
+        $result.CreateObservation.ReturnedExactGroupId | Should -Be $exact
+        $result.CreateObservation.ReturnedExactOwnershipMarker | Should -Be $exact
+        $result.PSObject.Properties.Name | Should -Not -Contain 'ArmObservation'
+      }
+      $arm.ReviewContexts | Should -Be 0
+      $arm.Requests.Count | Should -Be 0
+    }
+
+    It 'withholds claims and reads for <case>' -ForEach @(
+      @{ case = 'lost receipt'; expected = 'Orphaned' }
+      @{ case = 'created'; expected = 'Orphaned' }
+      @{ case = 'wrong environment'; expected = 'Orphaned' }
+      @{ case = 'wrong source'; expected = 'Orphaned' }
+      @{ case = 'wrong owner'; expected = 'Orphaned' }
+      @{ case = 'different bytes'; expected = 'Mismatched' }
+      @{ case = 'array' }, @{ case = 'duplicate' }, @{ case = 'extra' }, @{ case = 'missing field' }
+      @{ case = 'invalid utf8' }, @{ case = 'empty' }, @{ case = 'oversize' }, @{ case = 'bad digest' }
+      @{ case = 'string status' }, @{ case = 'range' }, @{ case = 'schema' }, @{ case = 'claimed proof' }
+      @{ case = 'flag type' }, @{ case = 'marker without id' }
+    ) {
+      $value = $original | ConvertFrom-Json -AsHashtable
+      switch ($case) {
+        'lost receipt' { $review.Snapshot = $null }
+        'created' {
+          $obj = [Text.Encoding]::UTF8.GetString($review.Snapshot) | ConvertFrom-Json -AsHashtable -DateKind String
+          $obj.state = 'Created'; $obj.createStatus = 201
+          $review.Snapshot = [Text.Encoding]::UTF8.GetBytes(($obj | ConvertTo-Json -Depth 6))
+        }
+        'wrong environment' { $review.EnvironmentName = 'Fresh' }
+        'wrong source' { $review.SourceHash = 'e' * 64 }
+        'wrong owner' { $review.OwnershipId = [guid]::NewGuid() }
+        'different bytes' { $review.Snapshot += [byte]32 }
+        'extra' { $value.raw = 'protected-value' }
+        'missing field' { $value.Remove('httpStatus') }
+        'bad digest' { $value.pendingSha256 = 'not-a-hash' }
+        'string status' { $value.httpStatus = '200' }
+        range { $value.httpStatus = 600 }
+        schema { $value.schemaVersion = 2 }
+        'claimed proof' { $value.httpStatus = 201 }
+        'flag type' { $value.returnedExactGroupId = 'true' }
+        'marker without id' { $value.returnedExactGroupId = $false }
+      }
+      $json = $value | ConvertTo-Json -Compress
+      if ($case -eq 'duplicate') { $json = '{"HTTPSTATUS":200,' + $original.Substring(1) }
+      if ($case -eq 'array') { $json = "[$original]" }
+      $review.CreateObservationSnapshot = [Text.Encoding]::UTF8.GetBytes($json)
+      if ($case -eq 'invalid utf8') { $review.CreateObservationSnapshot = [byte[]]@(255) }
+      if ($case -eq 'empty') { $review.CreateObservationSnapshot = [byte[]]::new(0) }
+      if ($case -eq 'oversize') { $review.CreateObservationSnapshot = [Text.Encoding]::UTF8.GetBytes($original + (' ' * 4096)) }
+      $result = Get-MaesterRecoveryReview @review -ObserveArm -IncludeInterruptedInventory
+      $result.Status | Should -BeExactly 'Blocked'
+      $result.CreateObservation.Status | Should -BeExactly ($expected ?? 'Malformed')
+      $result.CreateObservation.PSObject.Properties.Name | Should -Be @('Status')
+      ($result | ConvertTo-Json) | Should -Not -Match 'protected-value|ArmObservation|ObservedInventory'
+      $arm.ReviewContexts | Should -Be 0
+      $arm.Requests.Count | Should -Be 0
+    }
+
+    It 'keeps the later <case> distinct from the original race' -ForEach @(
+      @{ case = 'match'; marker = 'Match' }, @{ case = 'changed'; marker = 'Mismatch' }
+      @{ case = 'untagged'; marker = 'Missing' }, @{ case = 'absent'; outcome = 'GroupAbsent' }
+      @{ case = 'other target' }, @{ case = 'null target' }, @{ case = 'mixed 404' }, @{ case = 'generic 404' }
+      @{ case = 'error' }, @{ case = 'bad marker' }, @{ case = 'wrong id' }, @{ case = 'forbidden' }
+    ) {
+      switch ($case) {
+        changed { $arm.Group.tags['maester-ownership-id'] = 'different' }
+        untagged { $arm.Group.Remove('tags') }
+        'bad marker' { $arm.Group.tags['maester-ownership-id'] = @('untrusted') }
+        'wrong id' { $arm.Group.id += '-other' }
+        error { $arm.Group.error = @{ code = 'Synthetic'; message = 'protected-value' } }
+        forbidden { $arm.GetStatus = 403 }
+        default {
+          if ($case -ne 'match') {
+            $arm.GetStatus = 404
+            $arm.Group = @{error = @{code = 'ResourceGroupNotFound'; target = $groupId}}
+            if ($case -eq 'other target') { $arm.Group.error.target += '-other' }
+            if ($case -eq 'null target') { $arm.Group.error.target = $null }
+            if ($case -eq 'mixed 404') { $arm.Group.id = $groupId }
+            if ($case -eq 'generic 404') { $arm.Group.error.code = 'NotFound' }
+          }
+        }
+      }
+      foreach ($attempt in 1..2) {
+        $result = Get-MaesterRecoveryReview @review -ObserveArm -IncludeInterruptedInventory
+        $result.Status | Should -BeExactly 'Blocked'
+        $result.Reason | Should -BeExactly 'UncertainCreate'
+        $result.CreateObservation.HttpStatus | Should -Be 200
+        $result.CreateObservation.ReturnedExactOwnershipMarker | Should -BeTrue
+        if ($marker) {
+          $result.ArmObservation | Should -BeExactly 'UnclassifiedGroup'
+          $result.ArmMarker | Should -BeExactly $marker
+        } else {
+          $result.ArmObservation | Should -BeExactly ($outcome ?? 'Unresolved')
+          $result.PSObject.Properties.Name | Should -Not -Contain 'ArmMarker'
+        }
+        ($result | ConvertTo-Json) | Should -Not -Match 'protected-value|ObservedInventory'
+        $arm.ReviewContexts | Should -Be $attempt
+        $arm.Requests.Count | Should -Be $attempt
+        $arm.Requests[-1].Path | Should -BeExactly "$groupId`?api-version=2021-04-01"
+      }
+    }
+  }
+
+
   It 'observes ARM using only GET and keeps <scenario> blocked' -ForEach @(
     @{ scenario = 'same'; observation = 'ListedIdsMatch' }
     @{ scenario = 'extra'; observation = 'ResourceDrift' }
@@ -688,7 +859,7 @@ Describe 'Fresh dedicated resource-group ownership' {
     $global:InfrastructureTestState.WrongId = $wrong
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
-    if ($timeout) { "$receiptPath.create-observation" | Should -Not -Exist }
+    if ($timeout) { Assert-UnknownCreateReview }
     else {
       $raw = Get-Content -LiteralPath "$receiptPath.create-observation" -Raw
       $observation = $raw | ConvertFrom-Json
@@ -703,6 +874,7 @@ Describe 'Fresh dedicated resource-group ownership' {
   It 'preserves pending evidence without replay after a canceled create' {
     $global:InfrastructureTestState.CreateCanceled = $true
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*cancellation after dispatch*'
+    Assert-UnknownCreateReview
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
     "$receiptPath.create-observation" | Should -Not -Exist
     $digest = (Get-FileHash -LiteralPath $receiptPath).Hash
@@ -735,6 +907,7 @@ Describe 'Fresh dedicated resource-group ownership' {
       $Value | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Path
     }
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*observation could not be saved*'
+    Assert-UnknownCreateReview
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*unresolved pending*'
     Should -Invoke Invoke-MaesterInfrastructureArm -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
@@ -753,6 +926,7 @@ Describe 'Fresh dedicated resource-group ownership' {
       $Receipt | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $Session.path
     }
     { Initialize-MaesterInfrastructureOwnership @parameters } | Should -Throw '*checkpoint failure*'
+    Assert-UnknownCreateReview
     (Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json).state | Should -BeExactly 'Pending'
   }
 
@@ -1052,7 +1226,7 @@ Describe 'Fresh dedicated resource-group ownership' {
 Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
   BeforeEach {
     Mock Get-AzCliAccessToken -ModuleName Maester-InfrastructureOwnership { 'synthetic-not-a-real-token' }
-    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 201; Content = '{"id":"exact"}' } }
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 201; Headers = @{}; Content = '{"id":"exact"}' } }
   }
   It 'uses the exact ARM host, no redirects, and the actual status code without a create-only claim' {
     InModuleScope Maester-InfrastructureOwnership {
@@ -1067,8 +1241,83 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
       }
     }
   }
-  It 'requires an object root in the raw HTTP 201 create proof, preserving Pending for an array' -ForEach @(
-    @{ Wrap = $false }, @{ Wrap = $true }
+  It 'rejects <damage> on read <read> without publishing a partial observation' -ForEach @(
+    @{ damage = 'error'; read = 1; pending = $true }
+    @{ damage = 'ranged absence'; read = 1; pending = $true }
+    @{ damage = 'redirect'; read = 1; pending = $true }
+    @{ damage = 'partial'; read = 1; pending = $true }
+    @{ damage = 'duplicate'; read = 1; pending = $true }
+    @{ damage = 'continuation'; read = 2 }
+    @{ damage = 'range'; read = 2 }
+    @{ damage = 'bad count'; read = 2 }
+    @{ damage = 'row error'; read = 2 }
+    @{ damage = 'null page'; read = 3 }
+    @{ damage = 'empty page'; read = 3 }
+    @{ damage = 'continuation'; read = 4 }
+  ) {
+    $binding = @{
+      environmentName = 'fresh'; solutionName = 'function-app'
+      tenantId = '22222222-2222-4222-8222-222222222222'; subscriptionId = '11111111-1111-4111-8111-111111111111'
+    }
+    $review = $binding.Clone()
+    $binding.resourceGroupId = "/subscriptions/$($binding.subscriptionId)/resourceGroups/rg-fresh"
+    $review.ResourceGroupName = 'rg-fresh'
+    $review.OwnershipId = [guid]::NewGuid().ToString()
+    $review.SourceHash = 'a' * 64
+    $receipt = @{
+      schemaVersion = 1; binding = $binding; state = 'Created'; createStatus = 201; preexistenceStatus = 404
+      createdAt = [DateTimeOffset]::UtcNow.ToString('o'); ownershipId = $review.OwnershipId; sourceHash = $review.SourceHash
+      resourceIds = @(); lockIds = @(); lockStates = @{}; externalSetupStarted = $false
+    }
+    if ($pending) { $receipt.state = 'Pending'; $receipt.createStatus = 0 }
+    $review.Snapshot = [Text.Encoding]::UTF8.GetBytes(($receipt | ConvertTo-Json -Depth 5))
+    $script:wire = @{
+      reads = 0; failAt = $read; damage = $damage
+      group = @{ id = $binding.resourceGroupId; tags = @{'maester-ownership-id' = $receipt.ownershipId}; properties = @{provisioningState = 'Succeeded'} }
+    }
+    Mock Get-AzCliSubscriptionContext -ModuleName Maester-InfrastructureOwnership {}
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership {
+      $w = $script:wire
+      $w.reads++
+      $body = if ($Uri -match '/(resources|locks)\?') { @{value = @()} } else { $w.group }
+      $reply = @{StatusCode = 200; Headers = @{}; Content = ($body | ConvertTo-Json -Compress -Depth 5)}
+      if ($w.reads -eq $w.failAt) {
+        switch ($w.damage) {
+          error { $reply.Content = '{"ERROR":null,' + $reply.Content.Substring(1) }
+          'ranged absence' {
+            $reply.StatusCode = 404
+            $reply.Content = '{"error":{"code":"ResourceGroupNotFound"}}'
+            $reply.Headers['Content-Range'] = 'bytes 0-2/9'
+          }
+          redirect { $reply.StatusCode = 302 }
+          partial { $reply.StatusCode = 206 }
+          duplicate { $reply.Content = '{"ID":"other",' + $reply.Content.Substring(1) }
+          continuation { $reply.Headers['X-Ms-ContinuationToken'] = '' }
+          range { $reply.Headers['content-range'] = $null }
+          'bad count' { $reply.Content = '{"count":1,"value":[]}' }
+          'row error' {
+            $row = @{ id = "$($w.group.id)/providers/Microsoft.Storage/storageAccounts/stfresh"; error = $null }
+            $reply.Content = @{ value = @($row) } | ConvertTo-Json -Depth 5
+          }
+          'null page' { $reply.Content = '{"value":[],"NEXTLINK":null}' }
+          'empty page' { $reply.Content = '{"value":[],"nextLink":""}' }
+        }
+      }
+      return $reply
+    }
+    $result = Get-MaesterRecoveryReview @review -ObserveArm -IncludeInterruptedInventory
+    $result.Status | Should -BeExactly 'Blocked'
+    $result.ArmObservation | Should -BeExactly 'Unresolved'
+    $result.PSObject.Properties.Name | Should -Not -Contain 'ObservedInventory'
+    $result.PSObject.Properties.Name | Should -Not -Contain 'ArmMarker'
+    $wire.reads | Should -Be $read
+    Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
+  }
+
+
+  It 'requires complete raw HTTP 201 proof for <case>' -ForEach @(
+    @{ case = 'exact' }, @{ case = 'array' }, @{ case = 'invalid JSON' }, @{ case = 'error' }
+    @{ case = 'range' }, @{ case = 'continuation' }, @{ case = 'failed state' }, @{ case = 'page' }
   ) {
     $project = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     New-Item (Join-Path $project 'infra') -ItemType Directory -Force | Out-Null
@@ -1085,31 +1334,47 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
         resourceGroupId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-fresh'
       }
     }
-    $script:wrapCreateJson = $Wrap
+    $script:createCase = $case
     Mock Resolve-MaesterInfrastructureContext -ModuleName Maester-InfrastructureOwnership { $script:rawCreateContext }
     Mock Set-MaesterInfrastructureResourceGroup -ModuleName Maester-InfrastructureOwnership {}
     Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'GET' } {
-      @{ StatusCode = 404; Content = '{"error":{"code":"ResourceGroupNotFound"}}' }
+      @{ StatusCode = 404; Headers = @{}; Content = '{"error":{"code":"ResourceGroupNotFound"}}' }
     }
     Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -ParameterFilter { $Method -eq 'PUT' } {
       $pending = Get-Content -LiteralPath $script:rawReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
       if ($pending.state -cne 'Pending' -or $pending.createStatus -ne 0) { throw 'Expected durable Pending checkpoint.' }
       $request = $Body | ConvertFrom-Json -AsHashtable
       $content = @{ id = $script:rawCreateContext.binding.resourceGroupId; tags = $request.tags } | ConvertTo-Json -Compress
-      if ($script:wrapCreateJson) { $content = '[' + $content + ']' }
-      @{ StatusCode = 201; Content = $content }
+      $reply = @{ StatusCode = 201; Headers = @{}; Content = $content }
+      switch ($script:createCase) {
+        array { $reply.Content = '[' + $content + ']' }
+        'invalid JSON' { $reply.Content = '{' }
+        error { $reply.Content = '{"error":null,' + $content.Substring(1) }
+        range { $reply.Headers['Content-Range'] = 'bytes 0-4/9' }
+        continuation { $reply.Headers['x-ms-continuationtoken'] = 'next' }
+        'failed state' { $reply.Content = '{"properties":{"provisioningState":"Failed"},' + $content.Substring(1) }
+        page { $reply.Content = '{"nextLink":null,' + $content.Substring(1) }
+      }
+      $reply
     }
 
-    if ($Wrap) {
+    $blocked = $case -ne 'exact'
+    if ($blocked) {
+      $message = switch ($case) {
+        { $_ -in 'array', 'invalid JSON' } { '*ARM infrastructure response is malformed*' }
+        { $_ -in 'range', 'continuation' } { '*partial or paginated*' }
+        default { '*contradictory*' }
+      }
       { Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app } |
-        Should -Throw '*ARM infrastructure response is malformed*'
+        Should -Throw $message
+      "$rawReceiptPath.create-observation" | Should -Not -Exist
     } else {
       (Initialize-MaesterInfrastructureOwnership -ProjectRoot $project -EnvironmentName fresh -SolutionName function-app).Owned | Should -BeTrue
     }
 
     $receipt = Get-Content -LiteralPath $script:rawReceiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-    $receipt.state | Should -BeExactly $(if ($Wrap) { 'Pending' } else { 'Created' })
-    $receipt.createStatus | Should -Be $(if ($Wrap) { 0 } else { 201 })
+    $receipt.state | Should -BeExactly $(if ($blocked) { 'Pending' } else { 'Created' })
+    $receipt.createStatus | Should -Be $(if ($blocked) { 0 } else { 201 })
     Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' }
   }
 
@@ -1120,7 +1385,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
   ) {
     $script:terminalWireResponse = $body
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-InfrastructureOwnership {}
-    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 404; Content = $script:terminalWireResponse } }
+    Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 404; Headers = @{}; Content = $script:terminalWireResponse } }
     InModuleScope Maester-InfrastructureOwnership {
       $context = @{ binding = @{ resourceGroupId = '/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/rg-test';
         subscriptionId = '11111111-1111-4111-8111-111111111111'; tenantId = '22222222-2222-4222-8222-222222222222' } }
@@ -1134,7 +1399,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
   It 'rejects malformed JSON, transport uncertainty, or missing token without exposing credentials' -ForEach @(
     @{ failure = 'json' }, @{ failure = 'transport' }, @{ failure = 'token' }
   ) {
-    if ($failure -eq 'json') { Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 201; Content = 'not-json' } } }
+    if ($failure -eq 'json') { Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { @{ StatusCode = 201; Headers = @{}; Content = 'not-json' } } }
     if ($failure -eq 'transport') { Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership { throw 'remote failure synthetic-not-a-real-token' } }
     if ($failure -eq 'token') { Mock Get-AzCliAccessToken -ModuleName Maester-InfrastructureOwnership { $null } }
     InModuleScope Maester-InfrastructureOwnership {

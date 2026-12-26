@@ -169,8 +169,8 @@ function Resolve-MaesterInfrastructureGeneration {
 
 function Assert-MaesterInfrastructureFields {
   param($Value, [string[]]$Fields)
-  if ($Value -isnot [Collections.IDictionary] -or $Value.Count -ne $Fields.Count) { throw 'Infrastructure receipt schema is invalid.' }
-  foreach ($key in $Value.Keys) { if (-not $Fields.Contains($key)) { throw 'Infrastructure receipt has unsupported fields.' } }
+  if ($Value -isnot [Collections.IDictionary] -or $Value.psbase.Count -ne $Fields.Count) { throw 'Infrastructure receipt schema is invalid.' }
+  foreach ($key in $Value.psbase.Keys) { if (-not $Fields.Contains($key)) { throw 'Infrastructure receipt has unsupported fields.' } }
 }
 
 function Assert-MaesterInfrastructureId {
@@ -239,6 +239,35 @@ function Read-MaesterInfrastructureReceipt {
   return $receipt
 }
 
+function Get-MaesterPendingObservation {
+  param([byte[]]$Bytes, [string]$PendingHash)
+  if ($null -eq $Bytes) { return [pscustomobject]@{ Status = 'Missing' } }
+  try {
+    if ($Bytes.Length -eq 0 -or $Bytes.Length -gt 4KB) { throw 'Invalid observation size.' }
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes.Clone())
+    $value = ConvertFrom-MaesterExactJsonObject $json -Depth 4
+    Assert-MaesterInfrastructureFields $value @('schemaVersion', 'pendingSha256', 'httpStatus', 'returnedExactGroupId', 'returnedExactOwnershipMarker')
+    # The writer only records a marker match for an exact ID, and never records a proven 201.
+    $status = $value.httpStatus
+    if ($value.schemaVersion -isnot [long] -or $value.schemaVersion -ne 1 -or
+        $value.pendingSha256 -isnot [string] -or $value.pendingSha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        ($null -ne $status -and ($status -isnot [long] -or $status -lt 100 -or $status -gt 599)) -or
+        $value.returnedExactGroupId -isnot [bool] -or $value.returnedExactOwnershipMarker -isnot [bool] -or
+        ($value.returnedExactOwnershipMarker -and (-not $value.returnedExactGroupId -or $status -eq 201))) {
+      throw 'Invalid create observation.'
+    }
+    if ($value.pendingSha256 -cne $PendingHash) { return [pscustomobject]@{ Status = 'Mismatched' } }
+    return [pscustomobject]@{
+      Status = 'Usable'; HttpStatus = $status
+      ReturnedExactGroupId = $value.returnedExactGroupId
+      ReturnedExactOwnershipMarker = $value.returnedExactOwnershipMarker
+    }
+  } catch {
+    # Never surface input, parser errors or unbound claims.
+    return [pscustomobject]@{ Status = 'Malformed' }
+  }
+}
+
 function Get-MaesterRecoveryReview {
   [CmdletBinding()]
   param(
@@ -251,10 +280,12 @@ function Get-MaesterRecoveryReview {
     [Parameter(Mandatory)][guid]$OwnershipId,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$SourceHash,
     [switch]$ObserveArm,
-    [switch]$IncludeInterruptedInventory
+    [switch]$IncludeInterruptedInventory,
+    [AllowNull()][AllowEmptyCollection()][byte[]]$CreateObservationSnapshot
   )
   if ($IncludeInterruptedInventory -and -not $ObserveArm) { throw 'Interrupted inventory requires an explicit ARM observation.' }
   $result = [ordered]@{ Status = 'Blocked'; Reason = 'MissingReceipt'; SnapshotSha256 = $null }
+  if ($null -ne $CreateObservationSnapshot) { $result.CreateObservation = [pscustomobject]@{ Status = 'Orphaned' } }
   if ($null -eq $Snapshot) { return [pscustomobject]$result }
   if ($Snapshot.Length -gt 256KB) { throw 'Infrastructure ownership receipt is too large.' }
   $bytes = $Snapshot.Clone()
@@ -283,10 +314,18 @@ function Get-MaesterRecoveryReview {
   } else {
     'RequiresJournalAndProviderReview'
   }
-  if ($ObserveArm -and $result.Reason -ne 'EvidenceConflict') {
+  if ($result.Reason -eq 'EvidenceConflict') { return [pscustomobject]$result }
+  if ($receipt.state -ceq 'Pending') {
+    $result.CreateObservation = Get-MaesterPendingObservation $CreateObservationSnapshot $result.SnapshotSha256
+    if ($result.CreateObservation.Status -notin 'Missing', 'Usable') { return [pscustomobject]$result }
+  } elseif ($null -ne $CreateObservationSnapshot) {
+    return [pscustomobject]$result
+  }
+  if ($ObserveArm) {
     try {
       $observation = Get-MaesterRecoveryObservation $context $receipt -IncludeInterruptedInventory:$IncludeInterruptedInventory
       $result.ArmObservation = $observation.Status
+      if ($observation.ContainsKey('Marker')) { $result.ArmMarker = $observation.Marker }
       if ($observation.ContainsKey('Inventory')) { $result.ObservedInventory = $observation.Inventory }
     } catch {
       $result.ArmObservation = 'Unresolved'
@@ -301,18 +340,29 @@ function Get-MaesterRecoveryObservation {
   Get-AzCliSubscriptionContext -TenantId $binding.tenantId -SubscriptionId $binding.subscriptionId | Out-Null
   $id = $binding.resourceGroupId
   $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
-  if (Test-MaesterInfrastructureGroupAbsent $group) {
+  if (Test-MaesterInfrastructureGroupAbsent $group $context.binding.resourceGroupId) {
     return @{ Status = 'GroupAbsent' }
+  }
+  if ($Receipt.state -ceq 'Pending') {
+    # An exact target today cannot identify the outcome of the original PUT.
+    Assert-MaesterInfrastructureGroupTarget $group $Context
+    $tags = $group.Value['tags']
+    $marker = 'Missing'
+    if ($null -ne $tags) {
+      if ($tags -isnot [Collections.IDictionary]) { throw 'Invalid group tags.' }
+      if ($tags.Contains($script:InfrastructureMarker)) {
+        if ($tags[$script:InfrastructureMarker] -isnot [string]) { throw 'Invalid group marker.' }
+        $marker = if (Test-MaesterInfrastructureGroupMarker $group.Value $Receipt.ownershipId) { 'Match' } else { 'Mismatch' }
+      }
+    }
+    return @{ Status = 'UnclassifiedGroup'; Marker = $marker }
   }
   Assert-MaesterInfrastructureGroup $group $Receipt $Context
   $observeInterrupted = $IncludeInterruptedInventory -and $Receipt.state -ceq 'Created'
   if ($Receipt.state -ne 'Ready' -and -not $observeInterrupted) { return @{ Status = 'UnclassifiedGroup' } }
 
   $limit = @{}
-  if ($observeInterrupted) {
-    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
-    $limit.MaximumItems = 256
-  }
+  if ($observeInterrupted) { $limit.MaximumItems = 256 }
   $resources = Get-MaesterInfrastructureInventory $Context "$id/resources?api-version=2021-04-01" @limit
   $locks = Get-MaesterInfrastructureInventory $Context "$id/providers/Microsoft.Authorization/locks?api-version=2016-09-01" @limit
   if ($observeInterrupted) {
@@ -323,7 +373,6 @@ function Get-MaesterRecoveryObservation {
     # Check that the exact group and original marker still match after both lists.
     $group = Invoke-MaesterInfrastructureArm $Context GET "${id}?api-version=2021-04-01"
     Assert-MaesterInfrastructureGroup $group $Receipt $Context
-    if ($group.Value.Contains('error')) { throw 'Interrupted group observation is contradictory.' }
     return @{ Status = 'InterruptedInventoryObserved'; Inventory = [pscustomobject]@{
       Classification = 'Unclassified'
       ResourceIds = @($resources | ForEach-Object { $_.id } | Sort-Object)
@@ -345,10 +394,19 @@ function Get-MaesterRecoveryObservation {
 }
 
 function Test-MaesterInfrastructureGroupAbsent {
-  param($Response)
-  return ($Response.StatusCode -eq 404 -and $Response.Value -is [Collections.IDictionary] -and
-    $Response.Value['error'] -is [Collections.IDictionary] -and
-    [object]::Equals($Response.Value['error']['code'], 'ResourceGroupNotFound'))
+  param($Response, [string]$GroupId)
+  if ($Response.StatusCode -isnot [int] -or $Response.StatusCode -ne 404 -or
+      $Response.Value -isnot [Collections.IDictionary] -or $Response.Value.psbase.Count -ne 1) { return $false }
+  $failure = $Response.Value['error']
+  if ($failure -isnot [Collections.IDictionary] -or
+      -not [object]::Equals($failure['code'], 'ResourceGroupNotFound')) { return $false }
+  # The request binds an omitted target. A supplied target must agree with the request.
+  foreach ($name in $failure.psbase.Keys) {
+    if ($name -in 'nextLink', '@odata.nextLink', 'odata.nextLink', 'continuationToken', 'errors') { return $false }
+    if ($name -ieq 'target' -and ($name -cne 'target' -or $failure[$name] -isnot [string] -or
+        -not [string]::Equals($failure[$name], $GroupId, [StringComparison]::OrdinalIgnoreCase))) { return $false }
+  }
+  return $true
 }
 
 function ConvertFrom-MaesterInfrastructureReceipt {
@@ -603,7 +661,7 @@ function Invoke-MaesterInfrastructureGenerationSwitch {
       if ($ExpiresAt -le $now -or $ExpiresAt -gt $now.AddMinutes(15)) { throw 'Generation approval must expire within the next fifteen minutes.' }
       Get-AzCliSubscriptionContext -SubscriptionId $context.binding.subscriptionId -TenantId $context.binding.tenantId | Out-Null
       $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
-      if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'The exact predecessor resource group must be authoritatively absent.' }
+      if (-not (Test-MaesterInfrastructureGroupAbsent $group $context.binding.resourceGroupId)) { throw 'The exact predecessor resource group must be authoritatively absent.' }
       Assert-MaesterTerminalArmAbsence $context $predecessor.ArmTargets
       if (-not $ApprovedPlanHash) { return [pscustomobject]@{ Status = 'ApprovalRequired'; PlanHash = $planHash; GenerationId = $plan.generationId } }
       Assert-MaesterGenerationOperator $context $OperatorId
@@ -637,6 +695,15 @@ function Invoke-MaesterInfrastructureArm {
     if ($null -ne $Body) { $parameters.Body = $Body | ConvertTo-Json -Depth 8 -Compress; $parameters.ContentType = 'application/json' }
     try { $response = Invoke-WebRequest @parameters }
     catch { throw 'ARM infrastructure request outcome is unknown; ownership remains unresolved. Inspect the exact target before retrying.' }
+    if ($Method -in 'GET', 'PUT') {
+      if ($response.StatusCode -isnot [int] -or $response.StatusCode -eq 206 -or
+          $response.Headers -isnot [Collections.IDictionary]) { throw 'Incomplete ARM infrastructure response.' }
+      foreach ($name in $response.Headers.psbase.Keys) {
+        if ($name -like 'x-ms-continuation*' -or $name -in 'Content-Range', 'Link', 'x-ms-nextlink', 'x-ms-skiptoken') {
+          throw 'ARM infrastructure response is partial or paginated.'
+        }
+      }
+    }
     $value = $null
     if (-not [string]::IsNullOrWhiteSpace($response.Content)) {
       try { $value = ConvertFrom-MaesterExactJsonObject $response.Content }
@@ -658,13 +725,31 @@ function Test-MaesterInfrastructureGroupMarker {
     [string]::Equals($Value['tags'][$script:InfrastructureMarker], $ExpectedMarker, [StringComparison]::Ordinal))
 }
 
-function Assert-MaesterInfrastructureGroup {
-  param($Response, $Receipt, $Context)
-  if ($Response.StatusCode -ne 200 -or -not (Test-MaesterInfrastructureGroupId $Response.Value $Context.binding.resourceGroupId) -or
-      -not (Test-MaesterInfrastructureGroupMarker $Response.Value $Receipt.ownershipId) -or
+function Test-MaesterInfrastructureResponse {
+  param($Response, [int]$Status)
+  if ($Response.StatusCode -isnot [int] -or $Response.StatusCode -ne $Status -or
+      $Response.Value -isnot [Collections.IDictionary]) { return $false }
+  foreach ($name in $Response.Value.psbase.Keys) {
+    if ($name -in 'error', 'errors', 'nextLink', '@odata.nextLink', 'odata.nextLink', 'continuationToken') { return $false }
+  }
+  return $true
+}
+
+function Assert-MaesterInfrastructureGroupTarget {
+  param($Response, $Context)
+  if (-not (Test-MaesterInfrastructureResponse $Response 200) -or
+      -not (Test-MaesterInfrastructureGroupId $Response.Value $Context.binding.resourceGroupId) -or
       $Response.Value['properties'] -isnot [Collections.IDictionary] -or
       $Response.Value['properties']['provisioningState'] -isnot [string] -or
       -not [string]::Equals($Response.Value['properties']['provisioningState'], 'Succeeded', [StringComparison]::Ordinal)) {
+    throw 'The live resource group does not match the expected target and provisioning state.'
+  }
+}
+
+function Assert-MaesterInfrastructureGroup {
+  param($Response, $Receipt, $Context)
+  Assert-MaesterInfrastructureGroupTarget $Response $Context
+  if (-not (Test-MaesterInfrastructureGroupMarker $Response.Value $Receipt.ownershipId)) {
     throw 'The live resource group does not match the proven created ownership marker and target.'
   }
 }
@@ -704,13 +789,13 @@ function Initialize-MaesterInfrastructureOwnership {
     $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
     if ($session.generation) {
       if ($session.predecessorSourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Infrastructure sources changed after generation approval.' }
-      if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'A recovery successor requires authoritative group absence before create.' }
+      if (-not (Test-MaesterInfrastructureGroupAbsent $group $context.binding.resourceGroupId)) { throw 'A recovery successor requires authoritative group absence before create.' }
     }
-    if ($group.StatusCode -eq 200 -and (Test-MaesterInfrastructureGroupId $group.Value $context.binding.resourceGroupId)) {
+    if ((Test-MaesterInfrastructureResponse $group 200) -and (Test-MaesterInfrastructureGroupId $group.Value $context.binding.resourceGroupId)) {
       Write-Warning 'This resource group already exists. Provisioning may continue, but automatic down is blocked because it was not created with an ownership receipt.'
       return [pscustomobject]@{ Owned = $false; State = 'Existing'; ResourceGroupId = $context.binding.resourceGroupId }
     }
-    if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'Could not prove the exact resource group was absent. No create was attempted.' }
+    if (-not (Test-MaesterInfrastructureGroupAbsent $group $context.binding.resourceGroupId)) { throw 'Could not prove the exact resource group was absent. No create was attempted.' }
     if ($RequireExisting) { throw 'The access-preserving upgrade requires an existing resource group; no create was attempted.' }
     $location = [string]$context.values['AZURE_LOCATION']
     if ($location -cnotmatch '^[a-zA-Z0-9]+$') { throw 'An explicit Azure location is required before resource-group creation.' }
@@ -747,6 +832,11 @@ function Initialize-MaesterInfrastructureOwnership {
         throw 'Resource-group creation did not return exact 201 Created proof and its observation could not be saved. The pending receipt remains unresolved; automatic down is blocked.'
       }
       throw 'Resource-group creation did not return exact 201 Created proof. Its pending receipt remains unresolved; automatic down is blocked.'
+    }
+    if (-not (Test-MaesterInfrastructureResponse $created 201) -or
+        ($created.Value.Contains('properties') -and ($created.Value.properties -isnot [Collections.IDictionary] -or
+          -not [object]::Equals($created.Value.properties['provisioningState'], 'Succeeded')))) {
+      throw 'The ARM create response is contradictory. The pending receipt remains unresolved.'
     }
     $receipt.state = 'Created'; $receipt.createStatus = 201
     Write-MaesterInfrastructureReceipt $session $receipt
@@ -800,15 +890,17 @@ function Complete-MaesterInfrastructureOwnership {
 function Get-MaesterInfrastructureInventory {
   param($Context, [string]$Path, [int]$MaximumItems)
   $response = Invoke-MaesterInfrastructureArm $Context GET $Path
-  if ($response.StatusCode -ne 200 -or $response.Value -isnot [Collections.IDictionary] -or
-      $response.Value['value'] -isnot [Collections.IList] -or $response.Value['nextLink']) { throw 'Infrastructure inventory is incomplete, paginated, or unavailable. Automatic down is blocked.' }
-  if ($MaximumItems -gt 0 -and ($response.Value.Contains('error') -or $response.Value['value'].Count -gt $MaximumItems -or
-      ($null -ne $response.Value['nextLink'] -and -not [object]::Equals($response.Value['nextLink'], '')))) {
-    throw 'Infrastructure inventory is contradictory, over the review limit, or has malformed pagination.'
+  if (-not (Test-MaesterInfrastructureResponse $response 200) -or $response.Value['value'] -isnot [Collections.IList] -or
+      ($response.Value.Contains('count') -and (($response.Value['count'] -isnot [int] -and $response.Value['count'] -isnot [long]) -or
+        $response.Value['count'] -ne $response.Value['value'].Count)) -or
+      ($MaximumItems -gt 0 -and $response.Value['value'].Count -gt $MaximumItems)) {
+    throw 'Infrastructure inventory is incomplete, paginated, or unavailable. Automatic down is blocked.'
   }
   $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($resource in $response.Value['value']) {
-    if ($resource -isnot [Collections.IDictionary]) { throw 'Infrastructure inventory contains a malformed resource.' }
+    if ($resource -isnot [Collections.IDictionary] -or $resource.psbase.Keys -icontains 'error' -or $resource.psbase.Keys -icontains 'errors') {
+      throw 'Infrastructure inventory contains a malformed resource.'
+    }
     Assert-MaesterInfrastructureId $resource['id'] $Context.binding.resourceGroupId
     if (-not $seen.Add($resource['id'])) { throw 'Infrastructure inventory contains duplicate IDs.' }
   }
@@ -950,7 +1042,7 @@ function Complete-MaesterInfrastructureDown {
           $receipt.sourceHash -cne (Get-MaesterInfrastructureSourceHash $context.root)) { throw 'Completed-down evidence requires a ready, unchanged and reconciled infrastructure receipt.' }
       Get-AzCliSubscriptionContext -SubscriptionId $context.binding.subscriptionId -TenantId $context.binding.tenantId | Out-Null
       $group = Invoke-MaesterInfrastructureArm $context GET "$($context.binding.resourceGroupId)?api-version=2021-04-01"
-      if (-not (Test-MaesterInfrastructureGroupAbsent $group)) { throw 'The completed-down resource group must be authoritatively absent.' }
+      if (-not (Test-MaesterInfrastructureGroupAbsent $group $context.binding.resourceGroupId)) { throw 'The completed-down resource group must be authoritatively absent.' }
       $path = "$($session.path).terminal"
       if (Test-Path -LiteralPath $path) {
         $predecessor = Get-MaesterGenerationPredecessor $session

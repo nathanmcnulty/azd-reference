@@ -155,7 +155,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
       if ($Method -eq 'GET') {
         $state.Events.Add("GET:$($state.GetStatus)")
         $content = if ($null -eq $state.Group) { '{"error":{"code":"ResourceGroupNotFound"}}' } else { $state.Group | ConvertTo-Json -Depth 8 }
-        return @{ StatusCode = $state.GetStatus; Content = $content }
+        return @{ StatusCode = $state.GetStatus; Headers = @{}; Content = $content }
       }
       if ($Method -eq 'PUT') {
         # Inspect the actual on-disk checkpoint at the moment of the only
@@ -176,7 +176,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
         $state.Group = @{ id = $state.GroupId; tags = $payload.tags; properties = @{ provisioningState = 'Succeeded' } }
         $state.GetStatus = 200
         $state.Events.Add("PUT:$($state.CreateStatus)")
-        return @{ StatusCode = $state.CreateStatus; Content = ($state.Group | ConvertTo-Json -Depth 8) }
+        return @{ StatusCode = $state.CreateStatus; Headers = @{}; Content = ($state.Group | ConvertTo-Json -Depth 8) }
       }
       throw "Unexpected HTTP mutation in offline preflight: $Method $Uri"
     }
