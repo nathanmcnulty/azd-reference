@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const core = require('@actions/core');
+let core;
 const {
   assertCatalogPath,
   fetchCatalog,
@@ -96,6 +96,7 @@ async function writeSummary(result) {
 }
 
 async function run() {
+  core = await import(/* webpackMode: "eager" */ '@actions/core');
   const started = Date.now();
   const result = {
     contractVersion: '1.0',

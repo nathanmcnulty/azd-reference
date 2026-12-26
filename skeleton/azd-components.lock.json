@@ -3,24 +3,24 @@
   "components": [
     {
       "id": "deployment-validation",
-      "version": "0.3.2",
+      "version": "2.0.1",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "eb8340a433cf1fe4ab75251ce369e3d58a9bd636",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/powershell/deployment-validation/Azd.DeploymentValidation.psd1",
           "target": "scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psd1",
-          "sha256": "eabf223b704c962c27f722482e1240a50ce4247c57705030d74515aae179818e"
+          "sha256": "be59fd08b6ac1c61998b8512c7a9137c0ea8a4d4c563009ec3e0bac66d06ce07"
         },
         {
           "source": "components/powershell/deployment-validation/Azd.DeploymentValidation.psm1",
           "target": "scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psm1",
-          "sha256": "fcf075cbea2dea568ad18145632185a82cb50210628ea332765434c3b62f7b5e"
+          "sha256": "29b8a0a9551c6f99fdd90cb5e73710056c6411cde15e5b1da9e65e5cad3725ec"
         },
         {
           "source": "schemas/deployment-validation.schema.json",
           "target": "scripts/vendor/Azd.DeploymentValidation/deployment-validation.schema.json",
-          "sha256": "f219f008bb04a2eed5230a623191a8caff5363b319d02cbd8c9dd0e239848828"
+          "sha256": "eeabd298edf86ef88f9143dfef3fbec995f20f7ef0d3c380ab832b7514e83c34"
         }
       ]
     }
