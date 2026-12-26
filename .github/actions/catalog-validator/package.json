@@ -9,7 +9,7 @@
     "test": "npm run sync-schema && node --test test/*.test.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": "26.x"
   },
   "dependencies": {
     "@actions/core": "2.0.3",

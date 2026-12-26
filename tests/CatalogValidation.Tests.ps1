@@ -6,6 +6,17 @@ Describe 'Catalog validation package and governance' {
         $script:manifest = Get-Content -LiteralPath (Join-Path $script:actionRoot 'catalog-validator.manifest.json') -Raw | ConvertFrom-Json
     }
 
+    It 'keeps the catalog authoring engine and lock aligned with the local LTS runtime' {
+        $major = (Get-Content -LiteralPath (Join-Path $script:repoRoot '.nvmrc') -Raw).Trim()
+        $package = Get-Content -LiteralPath (Join-Path $script:actionRoot 'package.json') -Raw | ConvertFrom-Json
+        $lock = Get-Content -LiteralPath (Join-Path $script:actionRoot 'package-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+        $package.engines.node | Should -BeExactly "$major.x"
+        $lock.packages[''].engines.node | Should -BeExactly $package.engines.node
+        $runtime = & node -p "process.release.lts && process.versions.node.split('.')[0]"
+        $LASTEXITCODE | Should -Be 0
+        $runtime | Should -BeExactly $major
+    }
+
     It 'pins the desired workflow to an ancestor commit containing the complete package' {
         $revision = [string] $script:registry.catalogValidationPolicy.desiredWorkflowRevision
         $revision | Should -Match '^[0-9a-f]{40}$'
