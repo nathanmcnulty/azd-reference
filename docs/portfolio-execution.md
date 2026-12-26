@@ -5,8 +5,14 @@ independent review of new code and necessary validation in the lab subscription,
 followed by removal of disposable test resources. This session authorization is
 separate from the classification in each backlog record.
 
-The canonical tasks remain in each repository's `docs/backlog.json`. See the
-[portfolio view](portfolio-backlog.md) and [component opportunities](component-opportunities.md).
+This is a historical record. The [portfolio snapshot](https://github.com/nathanmcnulty/azd-reference/blob/7a9acb61881b9be057f17e8c39d97ca9f68c0679/docs/portfolio-backlog.md)
+and [component opportunities](component-opportunities.md) describe that period.
+Use the owning repository's GitHub Issues for current work. Reference follow-ups
+are tracked in [#88](https://github.com/nathanmcnulty/azd-reference/issues/88)
+for governance audit setup, [#102](https://github.com/nathanmcnulty/azd-reference/issues/102)
+for validation durations, and [#100](https://github.com/nathanmcnulty/azd-reference/issues/100)
+for Foundry and security-worker qualification. The remaining identity-only
+Flex adoption work is described in the [Flex host guide](flex-scheduled-poller-host.md#in-place-migration-and-rollback).
 
 ## Ownership and order
 
@@ -1004,7 +1010,7 @@ passed for all 217 records on PowerShell 7.6.6. The capture is a point-in-time
 review view, not an atomic portfolio transaction or an implementation claim.
 Its composite evidence freeze is
 `52B11A72EE14511947A7D0B9677EA0A7185B435DDB90A08B05A0C2CB16B275B5`.
-The repository table in [the aggregate view](portfolio-backlog.md) links every
+The repository table in [the aggregate view](https://github.com/nathanmcnulty/azd-reference/blob/7a9acb61881b9be057f17e8c39d97ca9f68c0679/docs/portfolio-backlog.md) links every
 captured backlog to its immutable revision. Owner-branch work remains excluded.
 
 | Published packet | Result and validation boundary |

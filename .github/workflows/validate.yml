@@ -132,11 +132,6 @@ jobs:
               throw "Contract tests did not complete successfully. Result=$($result.Result), passed=$($result.PassedCount), inconclusive=$($result.InconclusiveCount), not run=$($result.NotRunCount), skipped=$($result.SkippedCount)."
           }
 
-      - name: Validate the repository backlog and generated review view
-        run: |
-          ./tooling/Test-AzdBacklog.ps1 | Out-Null
-          ./tooling/Export-AzdBacklogMarkdown.ps1 -Check | Out-Null
-
       - name: Test and reproduce the catalog validator package
         working-directory: ./.github/actions/catalog-validator
         run: |

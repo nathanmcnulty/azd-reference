@@ -34,8 +34,13 @@ move or reuse a component release tag.
 Do not edit generated copies in an example. Change the canonical component and
 run the synchronization tooling.
 
-## Pull requests
+## Issues and pull requests
 
-Use a focused branch. Explain the kept change, its evidence, affected consumers,
-and anything deliberately deferred. Never weaken validation merely to make CI
-pass.
+Use GitHub Issues in the owning repository. Search for an existing issue before
+opening one. Describe the outcome, any blocker, and relevant dependencies in a
+few lines. Link the issue from the pull request.
+
+Use a focused branch and run the fastest relevant repository checks. For a bug
+fix, have the implementing agent reproduce the failure offline where practical
+and verify the fix with a focused regression check. Summarize the change and
+checks in the pull request. The maintainer can review and merge directly.

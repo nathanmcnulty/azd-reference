@@ -91,12 +91,9 @@ Track each solution's declared permissions with `azd-permissions.json`. See the
 [comparison tool guide](docs/permission-comparison.md) to inspect shared runtime
 requirements and exact additions for another solution or optional feature.
 
-Track agent work in [`docs/backlog.json`](docs/backlog.json), with a generated
-[review view](docs/backlog.md), using the [agent backlog standard](standards/agent-backlogs.md).
-The [portfolio preparation report](docs/portfolio-backlog.md) links repository
-backlogs, component opportunities, and the proposed focused work waves.
-The [execution record](docs/portfolio-execution.md) captures selected ownership,
-independent reviews, validation, and disposable lab cleanup evidence.
+Track work in the owning repository's GitHub Issues. See the
+[Reference issue list](https://github.com/nathanmcnulty/azd-reference/issues)
+and [contributing guide](CONTRIBUTING.md#issues-and-pull-requests).
 
 ```text
 components/   Versioned component source and component manifests
