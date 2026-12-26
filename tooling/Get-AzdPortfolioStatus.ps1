@@ -150,7 +150,11 @@ function Add-WorkflowPolicyFinding {
             if ([string] $WorkflowPolicy.defaultPermissions -eq 'contents-read') {
                 $blockPolicy = $raw -match '(?ms)^permissions:\s*\r?\n(?:(?:[ \t]+[^\r\n]*)?\r?\n)*?[ \t]+contents:\s*read\s*(?:#.*)?$'
                 $inlinePolicy = $raw -match '(?m)^permissions:\s*\{[^\r\n}]*contents:\s*read[^\r\n}]*\}\s*(?:#.*)?$'
-                if (-not $blockPolicy -and -not $inlinePolicy) { $Findings.Add("workflowPermissionsNotRestricted:$relative") }
+                # Denying every default permission is stricter than contents: read.
+                $emptyPolicy = $raw -cmatch '(?m)^permissions:[ \t]*\{[ \t]*\}[ \t]*(?:#[^\r\n]*)?\r?$'
+                if (-not $blockPolicy -and -not $inlinePolicy -and -not $emptyPolicy) {
+                    $Findings.Add("workflowPermissionsNotRestricted:$relative")
+                }
             }
         }
     }
