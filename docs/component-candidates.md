@@ -6,6 +6,9 @@ boundaries without promoting them prematurely.
 
 ## Permission metadata and current lifecycle boundaries
 
+For current source, release evidence and runtime requirements, see
+[deployment validation versions](../standards/deployment-validation.md#component-versions-and-adoption).
+
 Use the [permission tracking standard](../standards/permission-requirements.md)
 and [comparison guide](permission-comparison.md) alongside component manifests
 and immutable consumer locks. The registry records declared requirements and
@@ -121,8 +124,8 @@ proves a stable boundary.
 
 ## Promotion order after the validation pilot
 
-Deployment validation 1.0.0 was the first stable release. Its first three
-consumers proved managed-file ownership, drift detection, isolated update
+Deployment validation 1.0.0 was the first component version marked stable.
+Its first three consumers proved managed-file ownership, drift detection, isolated update
 preparation, repository-owned validation and commit-only rollback. Version
 1.1.1 supported the optional 1.1 management-evidence binding while retaining
 schema 1.0 output.
