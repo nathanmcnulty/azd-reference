@@ -1,6 +1,6 @@
 # Flex scheduled-poller host
 
-`flex-scheduled-poller-host@0.2.0` is a pilot Bicep component for small scheduled
+`flex-scheduled-poller-host@1.0.0` is a pilot Bicep component for small scheduled
 pollers that need a Flex Consumption Function App and durable Blob state without
 an unrelated Log Analytics deployment.
 
@@ -10,7 +10,7 @@ The component owns:
 
 - one Standard LRS Storage account with deployment, state, and dead-letter
   containers;
-- one scale-to-zero Flex Consumption plan and Node.js 22 Function App;
+- one scale-to-zero Linux Flex Consumption plan and Node.js 26 Function App;
 - a system-assigned managed identity with the compatibility Blob Data Contributor
   role or the opt-in host Blob Data Owner role;
 - the Function host and deployment-storage settings; and
@@ -51,22 +51,44 @@ unambiguous; the compiled migration fixture verifies the emitted ordering.
 The compatibility default keeps shared-key access enabled because the Flex host and
 One Deploy storage configuration use connection-string settings. The Function
 identity uses Blob RBAC for application state access. Removing the host and
-deployment connection strings is available through the new 0.2.0 opt-in mode
-below, with separate native qualification and adoption gates.
+deployment connection strings is available through the opt-in mode introduced
+in 0.2.0, with separate native qualification and adoption gates.
 
 The first reviewed shapes are the PIM audit poller and the Entra risk-detection
 poller. Their host infrastructure is compatible, but their application behavior
 is not. This component therefore shares the infrastructure without forcing a
 premature common runtime library.
 
-## Pilot adoption
+## Node.js 26 migration
 
-After a reviewed `component/flex-scheduled-poller-host/v0.1.0` tag exists, vendor
-the module with the normal synchronization tooling and call it from a thin,
-solution-owned wrapper. Validate the Function package separately, build the
-consumer root template, and perform a no-delete Azure what-if before deployment.
+Version 1.0.0 is a **source-only pilot**. The runtime change requires a
+major version because consumers must qualify their application packages for
+Node.js 26. The Bicep inputs and outputs are unchanged. The component continues
+to use Linux Flex Consumption (FC1). [Azure Functions supports Node.js 26 on
+Linux](https://learn.microsoft.com/en-us/azure/azure-functions/supported-languages)
+and [lists it for Flex Consumption](https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-plan).
+The host requests major `26`. Azure selects the worker patch. Legacy Linux
+Consumption cannot use this runtime.
 
-## Opt-in identity-only storage (source-only 0.2.0 pilot)
+1. In a disposable checkout, align the consumer's build, CI, dependencies and
+   tests with Node.js 26.x LTS. Rebuild the Function package, including any
+   native dependencies for Linux. The reviewed LTS baseline is 26.15.1.
+2. For source review, stage the exact candidate commit with
+   `Sync-AzdComponent.ps1 -Component flex-scheduled-poller-host -Revision <commit> -TargetPath <checkout>`.
+   Check the lock revision and file hash, run `Test-AzdComponentDrift.ps1` and
+   compile the consumer root. Preserve resource names, container aliases,
+   retention, scaling and schedules. Keep the existing storage mode. Review any
+   identity or RBAC migration separately.
+3. Consumer adoption requires its own review and an approved immutable component
+   version. Before any separately authorized deployment, review a no-delete
+   what-if. Qualify host indexing, timers, checkpoint continuity and delivery
+   with the matching package. Roll back the consumer commit and its matching
+   package together if required.
+
+No consumer update or release is implied. The historical trials below cover
+earlier host versions and provide no Node.js 26 runtime acceptance.
+
+## Opt-in identity-only storage
 
 Set `identityOnlyStorage=true` explicitly in the consumer-owned wrapper after
 reviewing storage/runtime requirements. The default false preserves shared-key
@@ -110,7 +132,7 @@ PIM and risk fixtures preserve their exact 0.1.0 wrapper/lock shapes, naming,
 application settings, aliases and 7/14-day retention without changing consumers.
 Offline compilation verifies the template shape. Native runtime checks and
 independent review are separate gates, and an immutable release requires
-separate authorization. Version 0.2.0 remains a source-only pilot.
+separate authorization. Version 1.0.0 remains a source-only pilot.
 
 ### Package upload, host indexing, and execution
 

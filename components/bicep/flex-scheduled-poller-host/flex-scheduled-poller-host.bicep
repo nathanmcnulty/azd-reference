@@ -201,7 +201,7 @@ resource functionApp 'Microsoft.Web/sites@2024-04-01' = {
     functionAppConfig: {
       runtime: {
         name: 'node'
-        version: '22'
+        version: '26'
       }
       scaleAndConcurrency: {
         maximumInstanceCount: maximumInstanceCount

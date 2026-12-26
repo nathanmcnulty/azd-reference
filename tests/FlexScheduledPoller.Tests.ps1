@@ -8,11 +8,17 @@ Describe 'Flex scheduled-poller host component' {
 
     It 'publishes one independently versioned pilot module' {
         $script:manifest.id | Should -Be 'flex-scheduled-poller-host'
-        $script:manifest.version | Should -Be '0.2.0'
+        $script:manifest.version | Should -Be '1.0.0'
         $script:manifest.status | Should -Be 'pilot'
         @($script:manifest.files.source) | Should -Be @(
             'components/bicep/flex-scheduled-poller-host/flex-scheduled-poller-host.bicep'
         )
+    }
+
+    It 'targets Node.js 26 on Linux Flex Consumption' {
+        $script:source | Should -Match "kind: 'functionapp,linux'"
+        $script:source | Should -Match "name: 'FC1'"
+        $script:source | Should -Match "runtime:\s*\{\s*name: 'node'\s*version: '26'\s*\}"
     }
 
     It 'defaults the on-demand host to the minimum Flex memory without always-ready instances' {
@@ -68,10 +74,10 @@ Describe 'Flex scheduled-poller host component' {
         }
     }
 
-    It 'preserves the canonical legacy component for default parity without reusing its version' {
+    It 'preserves the canonical legacy component for migration checks without reusing its version' {
         $root = Join-Path $script:repoRoot 'tests/fixtures/bicep/flex-scheduled-poller-host'
         $provenance = Get-Content (Join-Path $root 'provenance.json') -Raw | ConvertFrom-Json
         (Get-FileHash (Join-Path $root 'legacy-0.1.0.bicep')).Hash | Should -BeExactly $provenance.legacyComponent.sha256
-        $script:manifest.version | Should -BeExactly '0.2.0'
+        $script:manifest.version | Should -BeExactly '1.0.0'
     }
 }
