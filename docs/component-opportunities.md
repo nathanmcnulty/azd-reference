@@ -2,9 +2,13 @@
 
 Read-only suitability review of published default-branch manifests and consumer locks on 7 October 2026, with Auth Notifications/Defender Reporting decisions reconciled on 10 October and published CPC/MyWorkID/Verified ID decisions on 11 October. Repository links below pin the reviewed snapshot. These are suitability decisions and remaining opportunities, not instructions to sync, deploy or publish components. A lock records source adoption; it does not prove deployment, endpoint behavior or recipient delivery. The lock/source/identity review remains part of each owning backlog task.
 
-## Current-main catalog
+## October 2026 catalog snapshot
 
-| Component | Current manifest version | Lifecycle |
+The versions below reflect the October review. For deployment validation,
+see the [source manifest](../components/powershell/deployment-validation/component.json)
+and [release and runtime requirements](../standards/deployment-validation.md#component-versions-and-adoption).
+
+| Component | Version at review | Lifecycle |
 | --- | --- | --- |
 | deployment-validation | 1.1.1 | stable |
 | deployment-receipt | 0.2.1 | candidate |

@@ -66,6 +66,14 @@ An offline inspection is also available; it makes no cloud calls:
 ./scripts/Test-Deployment.ps1 -Plan
 ```
 
+## Validation component
+
+The [component lock](azd-components.lock.json) identifies the vendored version
+and source revision. At the December 2026 review this example pinned
+deployment-validation 0.3.2, which lacks the long-duration fix introduced
+in 2.0.1. Running the hook on PowerShell 7.6 does not update the module.
+Any upgrade requires a separate review after release acceptance.
+
 ## Clean up
 
 Confirm the selected environment and that its resource group contains only this

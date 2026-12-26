@@ -50,7 +50,7 @@ The first foundation release establishes:
 - versioned JSON contracts for component manifests, consumer locks, deployment
   receipts, deployment-validation reports, notification envelopes, and delivery
   results;
-- a stable PowerShell deployment-validation component;
+- a stable PowerShell [deployment-validation component](standards/deployment-validation.md#component-versions-and-adoption);
 - a pilot Azure Monitor scheduled-query notification component that preserves
   solution-owned KQL and Logic App behavior;
 - a pilot 512 MB Flex scheduled-poller host that preserves solution-owned API,
@@ -108,18 +108,22 @@ resource-group-only deployment, read-only validation, and cleanup walkthrough.
 
 ## Using a component
 
-From a trusted local clone of this repository:
+First follow the [release acceptance procedure](docs/component-releases.md#confirm-attestation)
+for the reviewed deployment-validation release. In a trusted local clone,
+use the full commit returned by that invocation in `$accepted.revision`.
+Stop if acceptance fails. Preview the sync against an isolated consumer checkout.
 
 ```powershell
 ./tooling/Sync-AzdComponent.ps1 `
   -Component deployment-validation `
-  -Version 1.0.0 `
+  -Revision $accepted.revision `
   -TargetPath C:\GitHub\my-azd-solution `
   -WhatIf
 ```
 
-Review the plan, rerun without `-WhatIf`, and commit both the vendored files and
-the updated `azd-components.lock.json` in the consumer repository.
+Review the plan and [compatibility checks](standards/deployment-validation.md#compatibility-checks).
+For an approved update, synchronize at the same accepted revision, validate
+the consumer and commit the vendored files and `azd-components.lock.json` together.
 
 The lock file is metadata. It is never executable and deployment must not fetch
 the source repository.
@@ -157,12 +161,14 @@ Audit the registered local checkouts without fetching or executing consumer code
 ./tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot C:\GitHub
 ```
 
-Plan a tagged component rollout without changing any checkout:
+To plan without changing any checkout, set `$approvedVersion` to the exact
+deployment-validation version approved for the intended consumers in the
+[registry](portfolio/consumers.json). Planning does not verify release acceptance.
 
 ```powershell
 ./tooling/Update-AzdPortfolio.ps1 `
   -Component deployment-validation `
-  -Version 1.0.0 `
+  -Version $approvedVersion `
   -PortfolioRoot C:\GitHub
 ```
 
