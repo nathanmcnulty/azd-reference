@@ -17,11 +17,11 @@ Describe 'Independent solution maintenance' {
         Set-Content "$source/CHANGELOG.md" 'Release'
         git -C $source add .
         git -C $source -c commit.gpgsign=false commit -qm upgrade
+        git -C $source tag --no-sign v0.2.0
         Push-Location $source
         try {
-            $script:metadata = python3 -c 'import scripts.solution_release as m, json; print(json.dumps(m.release("0.2.0", "permissions", "Review consent")))' | ConvertFrom-Json
+            $script:metadata = python3 -c 'import scripts.solution_release as m, json; print(json.dumps(m.release("0.2.0", m.git("rev-parse", "HEAD"), "permissions", "Review consent")))' | ConvertFrom-Json
         } finally { Pop-Location }
-        git -C $source tag --no-sign v0.2.0
         $variables = Join-Path $project '.azure/test/.env'
         New-Item -ItemType Directory -Path (Split-Path $variables) -Force
         Set-Content $variables 'NONSECRET=preserved'
