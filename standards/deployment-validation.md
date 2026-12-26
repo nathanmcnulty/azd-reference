@@ -3,6 +3,52 @@
 `scripts/Test-Deployment.ps1` is the portfolio convention for validating a
 deployed solution. It is not an Azure Developer CLI built-in command.
 
+## Component versions and adoption
+
+Check the [component manifest](../components/powershell/deployment-validation/component.json)
+for the source version and lifecycle status, the
+[module manifest](../components/powershell/deployment-validation/Azd.DeploymentValidation.psd1)
+for the required PowerShell version, and the consumer's `azd-components.lock.json`
+for the revision it actually vendors.
+
+At the [26 December 2026 source review](https://github.com/nathanmcnulty/azd-reference/tree/a44a1a46618e310525780bf146e0896f6ef60b35/components/powershell/deployment-validation),
+the manifest marked **2.0.1** stable and the module declared the same
+version. The latest signed component tag GitHub verified was [v2.0.0](https://api.github.com/repos/nathanmcnulty/azd-reference/git/tags/b719c0da5bd673b7e9f97051e9e3c6f7ed9f6915).
+Its [target](https://github.com/nathanmcnulty/azd-reference/commit/bb4d9a26a093d6ee16b3b19f73619a70aecb3592)
+predates the [duration fix](https://github.com/nathanmcnulty/azd-reference/commit/a5a14d4f772efc5bbaea1dbaca78b625133faedf).
+The fix was source-only at review time. No
+`component/deployment-validation/v2.0.1` tag existed.
+
+Before adopting the fix, check the [published tags](https://api.github.com/repos/nathanmcnulty/azd-reference/git/matching-refs/tags/component/deployment-validation/)
+and follow the [release acceptance procedure](../docs/component-releases.md#confirm-attestation).
+A stable label or verified signature alone cannot establish acceptance.
+Verify the exact signed tag, reviewed commit, manifest and attested bundle
+with `Test-AzdReleaseIntegrity.ps1 -AcceptComponentRelease`. Use the returned
+`revision` for synchronization, verify managed file hashes and review the
+consumer's lock and vendored files together. Keep existing tags immutable.
+
+### Compatibility checks
+
+- **Runtime.** Version 2.0.0 raised the minimum to PowerShell 7.6. Before
+  moving from 0.x or 1.x to 2.x, check the actual `pwsh` selected by each
+  hook, runner and validation job. The [changelog](../components/powershell/deployment-validation/CHANGELOG.md)
+  records the transition. Moving from 2.0.0 to 2.0.1 keeps the 7.6 minimum.
+- **Durations.** Starting in 2.0.1, the module computes both `durationMs` and
+  `checks[].durationMs` as nonnegative Int64 milliseconds. A future report
+  start yields zero. The [report schema](../schemas/deployment-validation.schema.json)
+  still specifies nonnegative integers without an Int32 ceiling. Keep schema
+  1.0 for unbound reports and 1.1 for bound reports. Test readers, storage and
+  exports with values above 2,147,483,647 ms. The [regression tests](../tests/DeploymentValidation.Tests.ps1)
+  round-trip a 30-day report and a check of 2,147,483,648 ms through JSON.
+
+### Bundled templates
+
+On 26 December 2026 the [skeleton lock](../skeleton/azd-components.lock.json)
+and [deployment-check lock](../examples/deployment-check/azd-components.lock.json)
+both recorded **0.3.2**. Their hooks already require PowerShell 7.6, but the
+vendored modules lack the duration fix. Each template needs a separate
+synchronization decision after release acceptance.
+
 ## Required interface
 
 ```powershell

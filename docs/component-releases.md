@@ -24,7 +24,7 @@ the example values before running any command:
 ```powershell
 $repository = 'nathanmcnulty/azd-reference'
 $component = 'deployment-validation'
-$version = '1.1.1'
+$version = '<new reviewed semantic version>'
 $releaseCommit = '<full merged commit SHA>'
 $tag = "component/$component/v$version"
 $manifestPath = "components/powershell/$component/component.json"
