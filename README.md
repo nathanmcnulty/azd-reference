@@ -12,6 +12,13 @@ this private repository is unavailable.
 Use 64-bit PowerShell 7.6 or later for authoring, tooling, and validation.
 The test baseline is Pester 6.2 or later; CI selects Pester 6.2.0 explicitly.
 
+Use Node.js 26 LTS for the catalog validator build and local tests, including
+the SWA viewer and cost pilot. Run `nvm install` and `nvm use` from this root
+or put the latest 26.x LTS patch on `PATH`. Windows and Ubuntu CI read the
+same `.nvmrc` before running Pester and npm. See the [catalog maintainer
+guide](docs/catalog-validation-operations.md#build-and-test-the-validator)
+for the packaged Action runtime.
+
 ```powershell
 Install-Module Pester -MinimumVersion 6.2.0 -Scope CurrentUser
 Install-Module Microsoft.Graph.Authentication -RequiredVersion 2.38.0 -Scope CurrentUser

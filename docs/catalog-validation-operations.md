@@ -80,6 +80,27 @@ The stable standalone Check Run context is
 live and must be rechecked before any ruleset change; neither value alone is an
 independent anti-tamper boundary.
 
+## Build and test the validator
+
+Select the latest Node.js 26.x LTS patch using the repository `.nvmrc`.
+From the repository root, reproduce the package with the locked dependencies.
+
+```sh
+cd .github/actions/catalog-validator
+npm ci
+npm run sync-schema
+node ../../../tooling/Test-CatalogValidatorSuite.mjs
+npm run build
+git diff --exit-code -- schema dist catalog-validator.manifest.json
+```
+
+The package engine selects the authoring environment. GitHub runs the
+bundled Action with `runs.using: node24`. To check compatibility, run
+`../../../tooling/Test-CatalogValidatorSuite.mjs` with a Node.js 24 binary
+from the same directory after the build. The result tests execute the
+bundled entry point with synthetic inputs. Keep workflow and caller pins
+under their separate release process.
+
 ## Update the schema or validator
 
 1. Make the canonical change in `azd-reference` and run its conformance tests.
