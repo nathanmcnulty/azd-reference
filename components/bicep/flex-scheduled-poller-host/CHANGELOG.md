@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0 - 2026-12-26
+
+- Require Node.js 26 on the existing Linux Flex Consumption plan. This is a
+  breaking runtime change. Align and rebuild consumer packages for Node.js 26
+  before adopting the component. See the [migration guide](../../../docs/flex-scheduled-poller-host.md#nodejs-26-migration).
+- Preserve the wrapper interface, storage modes, resource names, aliases, roles,
+  scale defaults and retention. This pilot is source only. Consumer pins and
+  prior qualification evidence remain unchanged.
+
 ## 0.2.0 - 2026-10-11
 
 - Add an opt-in identityOnlyStorage mode for managed-identity host and Flex deployment storage; keep the shared-key compatibility default.
