@@ -469,7 +469,8 @@ function Invoke-GraphRestRequest {
     [string]$ContentType = 'application/json',
     [string]$TenantId,
     [switch]$PreserveDateStrings,
-    [hashtable]$FunctionAssignment
+    [hashtable]$FunctionAssignment,
+    [hashtable]$AutomationAssignment
   )
 
   if ($null -eq $script:MaesterGraphSession) {
@@ -488,6 +489,29 @@ function Invoke-GraphRestRequest {
   # No reconnect or context replacement at a write boundary. A changed client,
   # account, tenant, cloud, context scope or scope set fails closed before the request.
   $isAssignment = $PSBoundParameters.ContainsKey('FunctionAssignment')
+  $isAutomation = $PSBoundParameters.ContainsKey('AutomationAssignment')
+  if ($isAutomation) {
+    if ($isAssignment -or $script:MaesterGraphSession['VerifySetupClient'] -or
+        $Method -cne 'POST' -or $PSBoundParameters.ContainsKey('Body') -or $PreserveDateStrings -or
+        $ContentType -cne 'application/json' -or $AutomationAssignment.PlannerMode -cne 'Common') {
+      throw 'Automation setup requires an approved assignment with no supplied body.'
+    }
+    Import-Module (Join-Path $PSScriptRoot 'Maester-ConsentPlan.psm1') -ErrorAction Stop
+    Import-Module (Join-Path $PSScriptRoot 'Maester-OwnershipJournal.psm1') -ErrorAction Stop
+    $plan = $AutomationAssignment.Plan
+    Assert-MaesterConsentPlanApproval -Plan $plan -ApprovedPlanHash $AutomationAssignment.ApprovedPlanHash
+    $proof = $plan.details.targetProvenance
+    $role = $AutomationAssignment.RoleName
+    $roleId = $AutomationAssignment.RoleId
+    $resource = $AutomationAssignment.ResourceId
+    $principal = $plan.principalObjectId
+    $tuple = "$resource/$roleId/$role"
+    if ($plan.capability -cne 'GraphApplicationRoles' -or $plan.tenantId -ine $TenantId -or
+        $proof.targetType -cne 'ManagedIdentity' -or $plan.details.maesterVersion -cne '2.2.0' -or
+        $plan.details.profile -cnotin 'Minimal','Extended' -or $plan.details.includeMailSend -or $plan.details.includeReportSettingsWrite -or
+        $Uri -cne "https://graph.microsoft.com/v1.0/servicePrincipals/$principal/appRoleAssignments" -or
+        $tuple -cnotin $plan.desired -or $tuple -cnotin $plan.missing) { throw 'Automation assignment differs from approval.' }
+  }
   if ($isAssignment -or ($script:MaesterGraphSession['VerifySetupClient'] -and $Method -ne 'GET')) {
     if (-not $isAssignment -or $FunctionAssignment.PlannerMode -cne 'FunctionApply' -or
         $Method -cne 'POST' -or $PSBoundParameters.ContainsKey('Body') -or $PreserveDateStrings -or
@@ -520,6 +544,29 @@ function Invoke-GraphRestRequest {
     }
   }
   $null = Connect-AzdGraphSession @script:MaesterGraphSession
+  if ($isAutomation) {
+    # Recheck the started receipt after the last session probe and again after Pending is durable.
+    $session = $AutomationAssignment.Session
+    $journal = Get-MaesterOwnershipJournal -Session $session
+    $binding = $journal.binding
+    if (!$binding.Contains('automationFirstGenerationId') -or $binding.automationFirstGenerationId -cne $proof.automationFirstGenerationId -or
+        $binding.automationReceiptSha256 -cne $proof.automationReceiptSha256 -or $binding.automationGrantPlanHash -cne $plan.planHash -or
+        $binding.tenantId -ine $TenantId -or $binding.setupClientId -ine (Get-MaesterGraphSetupClientId -TenantId $TenantId) -or
+        $binding.runtimeResourceId -ine $proof.automationResourceId -or $binding.runtimePrincipalId -ine $principal -or
+        @($journal.records | Where-Object {
+          $_.state -cne 'applied' -or $_.kind -cne 'GraphAppRoleAssignment' -or $_.planHash -cne $plan.planHash
+        }).Count) { throw 'Automation setup journal does not match approval.' }
+    $expected = @{principalId=$principal;resourceId=$resource.ToLowerInvariant();appRoleId=$roleId}
+    $operation = Start-MaesterOwnedOperation -Session $session -Key "graph-role:${principal}:${resource}:$roleId" -Kind GraphAppRoleAssignment -Ownership Created -PlanHash $plan.planHash -Expected $expected
+    $pending = (Get-MaesterOwnershipJournal -Session $session).records[-1]
+    if ($pending.operationId -cne $operation.operationId -or $pending.state -cne 'pending' -or
+        $pending.planHash -cne $plan.planHash -or $pending.expected.principalId -ine $principal -or
+        $pending.expected.resourceId -ine $resource -or $pending.expected.appRoleId -ine $roleId) {
+      throw 'Automation pending operation could not be verified.'
+    }
+    $response = Invoke-MgGraphRequest -Method POST -Uri $Uri -Body ($expected | ConvertTo-Json -Compress) -ContentType 'application/json' -OutputType PSObject -ErrorAction Stop
+    return [pscustomobject]@{ Operation=$operation; Response=$response }
+  }
   if ($isAssignment) {
     # Re-read under the lifecycle lock after session validation. Each request
     # creates its own pending operation. Never accept a caller-supplied pending ID.

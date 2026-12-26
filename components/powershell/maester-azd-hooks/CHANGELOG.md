@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.5.2
+
+- Propose an explicit first-install Automation journal for the reviewed 2.2.0 grant plan and the exact unused Ready receipt. Hold both lifecycle locks through setup. No adoption, recovery or deletion authority is added.
+
 ## 4.5.1
 
 - Separate Function Review and Apply planner modes from common sessions. Require the reviewed first-generation receipt ID, locked journal and approved assignment tuple for each Function request. The lifecycle hold remains.

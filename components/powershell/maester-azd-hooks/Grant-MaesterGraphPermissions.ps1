@@ -45,7 +45,10 @@ param(
   [string]$MaesterVersion = '2.3.0',
 
   [ValidateSet('Common','FunctionReview','FunctionApply')]
-  [string]$PlannerMode = 'Common'
+  [string]$PlannerMode = 'Common',
+  [string]$AutomationFirstGenerationId,
+  [string]$AutomationReceiptSha256,
+  [string]$AutomationResourceId
 )
 
 $TargetType = if ($TargetType -ieq 'FederatedApplication') { 'FederatedApplication' } else { 'ManagedIdentity' }
@@ -58,6 +61,15 @@ if ($MaesterVersion -ceq '2.2.0') {
   throw 'Unsupported Maester permission profile. Choose Minimal, Full, or Extended.'
 }
 $functionMode = $PlannerMode -cin 'FunctionReview','FunctionApply'
+$automationMode = @($PSBoundParameters.Keys | Where-Object { $_ -like 'Automation*' }).Count -gt 0
+if ($automationMode -and ($functionMode -or $TargetType -cne 'ManagedIdentity' -or $MaesterVersion -cne '2.2.0' -or
+    $PSBoundParameters.ContainsKey('AppRoleValues') -or $IncludeMailSend -or $IncludeReportSettingsWrite -or
+    $AutomationFirstGenerationId -cnotmatch '\A[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z' -or
+    $AutomationFirstGenerationId -ceq [guid]::Empty.ToString() -or $AutomationReceiptSha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+    $AutomationResourceId -cnotmatch '\A/subscriptions/[a-f0-9-]{36}/resourceGroups/[A-Za-z0-9_().-]+/providers/Microsoft.Automation/automationAccounts/[A-Za-z0-9_-]+\z' -or
+    ($Apply -and $null -eq $OwnershipSession))) {
+  throw 'Invalid Automation first-install plan or missing setup session.'
+}
 $hasFunctionParameters = @($PSBoundParameters.Keys | Where-Object { $_ -like 'Function*' }).Count -gt 0
 if ($PlannerMode -cnotin 'Common','FunctionReview','FunctionApply' -or $functionMode -ne $hasFunctionParameters -or
     ($Apply -and $PlannerMode -ceq 'FunctionReview')) {
@@ -305,6 +317,11 @@ if ($TargetType -ceq 'FederatedApplication') { $principalSelect += ',appOwnerOrg
 $principal = Invoke-GraphRestRequest -Method GET -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/${PrincipalObjectId}?`$select=$principalSelect" -TenantId $TenantId -PreserveDateStrings:($TargetType -ceq 'FederatedApplication')
 Assert-MaesterGraphStringProperties -Object $principal -Properties @('id', 'appId', 'servicePrincipalType')
 $targetProvenance = [ordered]@{ targetType = $TargetType; applicationId = $principal.appId }
+if ($automationMode) {
+  $targetProvenance.automationFirstGenerationId = $AutomationFirstGenerationId
+  $targetProvenance.automationReceiptSha256 = $AutomationReceiptSha256
+  $targetProvenance.automationResourceId = $AutomationResourceId
+}
 if ($functionMode) {
   if ($principal.appId -ieq $setupClient -or $PrincipalObjectId -ieq $setupClient) { throw 'Setup and Function identities must be distinct.' }
   $targetProvenance.plannerMode = 'Function'
@@ -445,6 +462,13 @@ if ($null -ne $OwnershipSession) {
   $guard = @{}
   if ($functionMode) { $guard.ExpectedFunctionOwnershipId = $plan.details.targetProvenance.ownershipId }
   $journal = Get-MaesterOwnershipJournal -Session $OwnershipSession @guard
+  if ($automationMode -ne $journal.binding.Contains('automationFirstGenerationId') -or
+      ($automationMode -and ($journal.records.Count -or $journal.binding.automationGrantPlanHash -cne $plan.planHash -or
+        $journal.binding.automationFirstGenerationId -cne $AutomationFirstGenerationId -or
+        $journal.binding.automationReceiptSha256 -cne $AutomationReceiptSha256 -or
+        ![string]::Equals($journal.binding.runtimeResourceId,$AutomationResourceId,[StringComparison]::OrdinalIgnoreCase)))) {
+    throw 'Automation approval requires its matching unused first-generation journal.'
+  }
   if (-not $functionMode -and $journal.binding.Contains('functionFirstGenerationId')) {
     throw 'A first-generation Function journal cannot authorize a common grant.'
   }
@@ -526,12 +550,13 @@ foreach ($role in $requestedRoles) {
     appRoleId   = $role.id
   } | ConvertTo-Json
 
-  if ($functionMode) {
+  if ($functionMode -or $automationMode) {
     $assignment = @{
       PlannerMode=$PlannerMode; Plan=$plan; ApprovedPlanHash=$ApprovedPlanHash; Session=$OwnershipSession
       ResourceId=$resourceServicePrincipal.id; RoleName=$role.value; RoleId=$role.id
     }
-    $result = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -TenantId $TenantId -FunctionAssignment $assignment
+    $transport = if ($automationMode) { @{AutomationAssignment=$assignment} } else { @{FunctionAssignment=$assignment} }
+    $result = Invoke-GraphRestRequest -Method POST -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$PrincipalObjectId/appRoleAssignments" -TenantId $TenantId @transport
     $response = $result.Response
     $ownershipOperation = $result.Operation
     $expected = $ownershipOperation.expected
@@ -561,6 +586,7 @@ foreach ($role in $requestedRoles) {
     }
     $null = Complete-MaesterOwnedOperation -Session $OwnershipSession -OperationId $ownershipOperation.operationId -ExactIds $exactIds
   }
+  if ($automationMode) { $null = Get-MaesterOwnershipJournal -Session $OwnershipSession }
   $createdAssignment = $true
 }
 
