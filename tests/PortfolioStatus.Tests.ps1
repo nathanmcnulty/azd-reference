@@ -203,6 +203,34 @@ Describe 'Portfolio component status' {
         $result.findings | Should -Contain 'dependencyUpdatesNotGroupedAndBounded'
     }
 
+    It 'accepts no default grants while still detecting unrestricted workflows' {
+        $workflowRoot = Join-Path $checkout '.github/workflows'
+        New-Item -ItemType Directory -Path $workflowRoot -Force | Out-Null
+        @'
+name: Attest release
+on: push
+permissions: {} # All job permissions must be explicit.
+jobs:
+  release:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+'@ | Set-Content -LiteralPath (Join-Path $workflowRoot 'attest.yml') -Encoding utf8NoBOM
+        "name: Broad grants`non: push`npermissions: write-all`njobs: {}" |
+            Set-Content -LiteralPath (Join-Path $workflowRoot 'broad.yml') -Encoding utf8NoBOM
+        "name: No workflow grant`non: push`njobs:`n  test:`n    permissions: {}" |
+            Set-Content -LiteralPath (Join-Path $workflowRoot 'job-only.yml') -Encoding utf8NoBOM
+
+        $result = (@(& $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath))[0]
+        $result.findings | Should -Not -Contain 'workflowPermissionsNotRestricted:.github/workflows/attest.yml'
+        $result.findings | Should -Contain 'workflowPermissionsNotRestricted:.github/workflows/broad.yml'
+        $result.findings | Should -Contain 'workflowPermissionsNotRestricted:.github/workflows/job-only.yml'
+    }
+
     It 'requires every Dependabot update stream to be grouped and bounded' {
         New-Item -ItemType Directory -Path (Join-Path $checkout '.github') -Force | Out-Null
         $dependabot = @'
