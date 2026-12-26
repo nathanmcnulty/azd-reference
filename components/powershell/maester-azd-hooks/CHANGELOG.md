@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.4.8
+
+- Review an optional create observation against the original Pending receipt. Report the current group marker separately and retain the block on every recovery action.
+- Reject partial or contradictory ARM responses before reporting group presence, absence or inventory, or accepting creation proof.
+
 ## 4.4.7
 
 - Check owned Azure DevOps endpoint and repository dependencies before unlock. Require complete, duplicate-free pipeline permission responses at preview and final revalidation as well.

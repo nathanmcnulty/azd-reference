@@ -136,6 +136,40 @@ terminal down. Stop on errors. Cancellation requires no rollback and the same
 snapshot can be reviewed again. By default this step does not read provider state or the
 setup journal, switch generations, approve actions, or enable adoption.
 
+### Pending create observations (hooks 4.4.8)
+
+If the original receipt has a protected `.create-observation` companion,
+pass its original bytes as `-CreateObservationSnapshot` alongside `-Snapshot`.
+Omit the parameter if the companion is missing. The command reads neither
+file itself. Keep the receipt, companion and journal private and unchanged.
+
+`CreateObservation.Status` describes only that companion.
+
+| Status | Meaning |
+| --- | --- |
+| Missing | No companion was supplied for Pending. The original outcome is unknown, including after cancellation, a lost response or a failed checkpoint. |
+| Orphaned | A companion was supplied without a valid Pending receipt matching the original binding and evidence. |
+| Malformed | The bytes exceed 4 KiB or fail strict UTF-8, unique-key JSON or writer schema checks. |
+| Mismatched | The recorded SHA-256 differs from the digest of the exact Pending bytes. Reserializing the receipt can cause this. |
+| Usable | Only the original HTTP status (possibly null) and exact group ID and marker match flags are returned. These unsigned observations cannot prove creation, even for a 200 response with both flags true. |
+
+Orphaned, malformed and mismatched companions stop review before provider
+access. For Pending with a missing or usable companion, `-ObserveArm` allows
+one exact group GET. `GroupAbsent` requires a typed 404 for this group.
+`UnclassifiedGroup` reports an exact present group with `ArmMarker` set to
+`Match`, `Mismatch` or `Missing`. Inconsistent or incomplete reads return
+`Unresolved`. Neither the current marker nor absence settles the earlier PUT.
+The result remains `Blocked` with `UncertainCreate`. Pending cannot start
+inventory, replay the write, adopt, approve cleanup or open a successor.
+
+The review rejects partial HTTP responses, range or continuation headers,
+paging members and contradictory error bodies. The original create path
+also refuses incomplete or contradictory 201 evidence. Only the original
+create path can checkpoint creation. The interrupted inventory option still
+requires a proven Created receipt and a final group recheck.
+
+### Separate journal and provider review
+
 For a separate journal check, import the ownership journal module and call
 `Get-MaesterJournalRecoveryReview -Snapshot $journalBytes -Binding $originalBinding`.
 Use the full original setup binding, including the protected setup client and
