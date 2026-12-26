@@ -729,7 +729,11 @@ function Test-MaesterInfrastructureResponse {
   param($Response, [int]$Status)
   if ($Response.StatusCode -isnot [int] -or $Response.StatusCode -ne $Status -or
       $Response.Value -isnot [Collections.IDictionary]) { return $false }
+  # The exact decoder preserves case. An optional field with different casing
+  # must not bypass validation as if it were absent.
+  $optionalFields = @('properties', 'count')
   foreach ($name in $Response.Value.psbase.Keys) {
+    if ($name -iin $optionalFields -and $name -cnotin $optionalFields) { return $false }
     if ($name -in 'error', 'errors', 'nextLink', '@odata.nextLink', 'odata.nextLink', 'continuationToken') { return $false }
   }
   return $true
@@ -834,8 +838,8 @@ function Initialize-MaesterInfrastructureOwnership {
       throw 'Resource-group creation did not return exact 201 Created proof. Its pending receipt remains unresolved; automatic down is blocked.'
     }
     if (-not (Test-MaesterInfrastructureResponse $created 201) -or
-        ($created.Value.Contains('properties') -and ($created.Value.properties -isnot [Collections.IDictionary] -or
-          -not [object]::Equals($created.Value.properties['provisioningState'], 'Succeeded')))) {
+        ($created.Value.Contains('properties') -and ($created.Value['properties'] -isnot [Collections.IDictionary] -or
+          -not [object]::Equals($created.Value['properties']['provisioningState'], 'Succeeded')))) {
       throw 'The ARM create response is contradictory. The pending receipt remains unresolved.'
     }
     $receipt.state = 'Created'; $receipt.createStatus = 201

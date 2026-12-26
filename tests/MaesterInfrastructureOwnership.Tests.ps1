@@ -1241,7 +1241,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
       }
     }
   }
-  It 'rejects <damage> on read <read> without publishing a partial observation' -ForEach @(
+  It 'checks the raw ARM response for <damage> without publishing partial inventory' -ForEach @(
     @{ damage = 'error'; read = 1; pending = $true }
     @{ damage = 'ranged absence'; read = 1; pending = $true }
     @{ damage = 'redirect'; read = 1; pending = $true }
@@ -1250,6 +1250,11 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
     @{ damage = 'continuation'; read = 2 }
     @{ damage = 'range'; read = 2 }
     @{ damage = 'bad count'; read = 2 }
+    @{ damage = 'capitalized count'; read = 2 }
+    @{ damage = 'mixed-case count on locks'; read = 3 }
+    @{ damage = 'noncanonical zero'; read = 2 }
+    @{ damage = 'exact zero'; read = 4; complete = $true }
+    @{ damage = 'absent count'; read = 4; complete = $true }
     @{ damage = 'row error'; read = 2 }
     @{ damage = 'null page'; read = 3 }
     @{ damage = 'empty page'; read = 3 }
@@ -1281,6 +1286,7 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
       $w.reads++
       $body = if ($Uri -match '/(resources|locks)\?') { @{value = @()} } else { $w.group }
       $reply = @{StatusCode = 200; Headers = @{}; Content = ($body | ConvertTo-Json -Compress -Depth 5)}
+      if ($w.damage -eq 'exact zero' -and $w.reads -in 2, 3) { $reply.Content = '{"count":0,"value":[]}' }
       if ($w.reads -eq $w.failAt) {
         switch ($w.damage) {
           error { $reply.Content = '{"ERROR":null,' + $reply.Content.Substring(1) }
@@ -1295,6 +1301,9 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
           continuation { $reply.Headers['X-Ms-ContinuationToken'] = '' }
           range { $reply.Headers['content-range'] = $null }
           'bad count' { $reply.Content = '{"count":1,"value":[]}' }
+          'capitalized count' { $reply.Content = '{"Count":1,"value":[]}' }
+          'mixed-case count on locks' { $reply.Content = '{"CoUnT":1,"value":[]}' }
+          'noncanonical zero' { $reply.Content = '{"Count":0,"value":[]}' }
           'row error' {
             $row = @{ id = "$($w.group.id)/providers/Microsoft.Storage/storageAccounts/stfresh"; error = $null }
             $reply.Content = @{ value = @($row) } | ConvertTo-Json -Depth 5
@@ -1307,8 +1316,15 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
     }
     $result = Get-MaesterRecoveryReview @review -ObserveArm -IncludeInterruptedInventory
     $result.Status | Should -BeExactly 'Blocked'
-    $result.ArmObservation | Should -BeExactly 'Unresolved'
-    $result.PSObject.Properties.Name | Should -Not -Contain 'ObservedInventory'
+    if ($complete) {
+      $result.ArmObservation | Should -BeExactly 'InterruptedInventoryObserved'
+      $result.ObservedInventory.Classification | Should -BeExactly 'Unclassified'
+      $result.ObservedInventory.ResourceIds.Count | Should -Be 0
+      $result.ObservedInventory.LockIds.Count | Should -Be 0
+    } else {
+      $result.ArmObservation | Should -BeExactly 'Unresolved'
+      $result.PSObject.Properties.Name | Should -Not -Contain 'ObservedInventory'
+    }
     $result.PSObject.Properties.Name | Should -Not -Contain 'ArmMarker'
     $wire.reads | Should -Be $read
     Should -Invoke Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership -Times 0 -Exactly -ParameterFilter { $Method -ne 'GET' }
@@ -1318,6 +1334,8 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
   It 'requires complete raw HTTP 201 proof for <case>' -ForEach @(
     @{ case = 'exact' }, @{ case = 'array' }, @{ case = 'invalid JSON' }, @{ case = 'error' }
     @{ case = 'range' }, @{ case = 'continuation' }, @{ case = 'failed state' }, @{ case = 'page' }
+    @{ case = 'capitalized properties' }, @{ case = 'mixed-case properties' }, @{ case = 'capitalized state' }
+    @{ case = 'noncanonical success' }, @{ case = 'exact success' }
   ) {
     $project = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     New-Item (Join-Path $project 'infra') -ItemType Directory -Force | Out-Null
@@ -1353,12 +1371,17 @@ Describe 'Infrastructure ARM transport preserves exact HTTP outcomes' {
         range { $reply.Headers['Content-Range'] = 'bytes 0-4/9' }
         continuation { $reply.Headers['x-ms-continuationtoken'] = 'next' }
         'failed state' { $reply.Content = '{"properties":{"provisioningState":"Failed"},' + $content.Substring(1) }
+        'capitalized properties' { $reply.Content = '{"Properties":{"provisioningState":"Failed"},' + $content.Substring(1) }
+        'mixed-case properties' { $reply.Content = '{"pRoPeRtIeS":{"provisioningState":"Failed"},' + $content.Substring(1) }
+        'capitalized state' { $reply.Content = '{"properties":{"ProvisioningState":"Failed"},' + $content.Substring(1) }
+        'noncanonical success' { $reply.Content = '{"Properties":{"provisioningState":"Succeeded"},' + $content.Substring(1) }
+        'exact success' { $reply.Content = '{"properties":{"provisioningState":"Succeeded"},' + $content.Substring(1) }
         page { $reply.Content = '{"nextLink":null,' + $content.Substring(1) }
       }
       $reply
     }
 
-    $blocked = $case -ne 'exact'
+    $blocked = $case -notin 'exact', 'exact success'
     if ($blocked) {
       $message = switch ($case) {
         { $_ -in 'array', 'invalid JSON' } { '*ARM infrastructure response is malformed*' }
