@@ -18,6 +18,7 @@ function Get-FlexArmArguments([string]$Expression){
 $t=Get-Content -LiteralPath $TemplatePath -Raw|ConvertFrom-Json -AsHashtable -DateKind String -Depth 100
 $d=@($t.resources|Where-Object type -eq 'Microsoft.Resources/deployments')[0]
 $n=$d.properties.template;$p=$d.properties.parameters
+& (Join-Path $PSScriptRoot 'Assert-FlexRuntime.ps1') -Template $n
 $site=@($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0]
 $storage=@($n.resources|Where-Object type -eq 'Microsoft.Storage/storageAccounts')[0]
 $roles=@($n.resources|Where-Object type -eq 'Microsoft.Authorization/roleAssignments')

@@ -1,5 +1,9 @@
 # Delegated Graph authentication changelog
 
+## 1.2.0
+
+- Propose a noninteractive setup-client probe that checks exact delegated permissions and verifies the tenant-owned service principal at initial and retained use.
+
 ## 1.1.0
 
 - Add an explicit `ContextScope` option accepting `CurrentUser` or `Process`;

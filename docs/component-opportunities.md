@@ -2,14 +2,18 @@
 
 Read-only suitability review of published default-branch manifests and consumer locks on 7 October 2026, with Auth Notifications/Defender Reporting decisions reconciled on 10 October and published CPC/MyWorkID/Verified ID decisions on 11 October. Repository links below pin the reviewed snapshot. These are suitability decisions and remaining opportunities, not instructions to sync, deploy or publish components. A lock records source adoption; it does not prove deployment, endpoint behavior or recipient delivery. The lock/source/identity review remains part of each owning backlog task.
 
-## Current-main catalog
+## October 2026 catalog snapshot
 
-| Component | Current manifest version | Lifecycle |
+The versions below reflect the October review. For deployment validation,
+see the [source manifest](../components/powershell/deployment-validation/component.json)
+and [release and runtime requirements](../standards/deployment-validation.md#component-versions-and-adoption).
+
+| Component | Version at review | Lifecycle |
 | --- | --- | --- |
 | deployment-validation | 1.1.1 | stable |
 | deployment-receipt | 0.2.1 | candidate |
 | notification-contracts | 1.0.0 | pilot |
-| flex-scheduled-poller-host | 0.2.0 | pilot |
+| [flex-scheduled-poller-host](flex-scheduled-poller-host.md#nodejs-26-migration) | 1.0.0 | pilot |
 | azure-monitor-scheduled-query-notifications | 0.1.0 | pilot |
 | graph-delegated-authentication | 0.1.1 | pilot |
 | maester-azd-hooks | 0.1.6 | pilot |
@@ -18,7 +22,7 @@ Read-only suitability review of published default-branch manifests and consumer 
 | security-automation-host | 0.1.5 | pilot |
 | security-automation-runtime | 0.1.7 | pilot |
 
-This table starts from [Reference main 6dc5841a](https://github.com/nathanmcnulty/azd-reference/tree/6dc5841a3156b904b89f0f4ff8d97207a26ec15a/components), with the security host's [PowerShell 7.6 source-only update](security-automation-host-runtime.md) reconciled on 13 October 2026. Main manifests are authoritative for the authored version; immutable revisions and consumer locks record source delivery. Candidate and pilot status remain explicit. The consumer rows below retain their captured adopted versions. See [component candidates](component-candidates.md) for extraction boundaries.
+The Flex host entry includes the source-only Node.js 26 update. This table starts from [Reference main 6dc5841a](https://github.com/nathanmcnulty/azd-reference/tree/6dc5841a3156b904b89f0f4ff8d97207a26ec15a/components), with the security host's [PowerShell 7.6 source-only update](security-automation-host-runtime.md) reconciled on 13 October 2026. Main manifests are authoritative for the authored version; immutable revisions and consumer locks record source delivery. Candidate and pilot status remain explicit. The consumer rows below retain their captured adopted versions. See [component candidates](component-candidates.md) for extraction boundaries.
 
 ## Suitability by repository
 

@@ -158,12 +158,16 @@ before retrying or cleaning it up.
 
 If a portfolio-wide publication stops after earlier consumers have already
 received draft pull requests, resume one remaining registered consumer at a
-time without revisiting those remote branches:
+time without revisiting those remote branches. For the example below, set
+`$approvedVersion` to the exact deployment-validation version approved for
+`azd-pim` in the [registry](../portfolio/consumers.json). Check the
+[runtime and duration requirements](../standards/deployment-validation.md#compatibility-checks)
+before proposing a version change.
 
 ```powershell
 ./tooling/Publish-AzdPortfolioUpdates.ps1 `
   -Component deployment-validation `
-  -Version 1.0.0 `
+  -Version $approvedVersion `
   -ConsumerId azd-pim `
   -PortfolioRoot C:\GitHub `
   -WorktreeRoot C:\GitHub\azd-component-update-worktrees `

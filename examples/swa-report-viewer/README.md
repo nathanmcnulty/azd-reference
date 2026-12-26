@@ -130,7 +130,9 @@ active without native readback. No publisher concurrency algorithm is enabled he
 
 ## Offline validation
 
-No downloads or Azure tooling are needed:
+Use Node.js 26 LTS for the offline preparer and tests. Select the latest
+26.x patch with the repository [development setup](../../README.md#requirements-and-validation).
+The tests need no package install or Azure tooling.
 
 ```sh
 node --test-reporter=tap tests/swa-report-viewer/prototype.test.cjs
@@ -147,5 +149,7 @@ The Node suite covers callback bodies and actual packaged adapter, config pinnin
 source drift, text escaping, exact target/generation/input binding, size/shape
 rejection, repeated preparation, no overwrite, partial outputs, inventory/hash
 checks and file substitution. Windows skips only symlink creation because the
-required privilege is not assumed; all other tests remain required. Local Node
-24 execution is source-contract evidence, not Node 22 or Azure runtime acceptance.
+required privilege is not assumed. All other tests remain required. The managed
+API package still declares `22.x` and the generated site configuration uses
+`node:22`. Local tests cannot qualify a managed runtime change or authorize
+a deployment.

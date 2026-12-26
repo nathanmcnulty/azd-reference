@@ -43,15 +43,37 @@ try {
  $entries+=$genericEntries
  $defaultApp='[concat('+ $appArgs[0]+', '+$appArgs[1]+', createArray('+($entries -join ', ')+'))]'
  if($defaultApp -cne $oldSite.properties.siteConfig.appSettings){throw 'Default app settings parity failed'}
+ # The immutable 0.1.0 fixture and the new host must differ by this exact major.
+ # Check both sides before normalizing just that leaf for resource parity.
+ $oldRuntime = $oldSite.properties.functionAppConfig.runtime
+ $newRuntime = $newSite.properties.functionAppConfig.runtime
+ if ($oldRuntime.name -cne 'node' -or $oldRuntime.version -isnot [string] -or $oldRuntime.version -cne '22' -or
+     $newRuntime.name -cne 'node' -or $newRuntime.version -isnot [string] -or $newRuntime.version -cne '26') {
+     throw 'Expected migration from the original Node.js 22 fixture to Node.js 26.'
+ }
  foreach($old in $legacy.resources){
   $current=@($new.resources|Where-Object {$_.type -ceq $old.type -and $_.name -ceq $old.name})[0]
   $copy=$current|ConvertTo-Json -Depth 100|ConvertFrom-Json -AsHashtable -DateKind String -Depth 100
   if($copy.type -eq 'Microsoft.Storage/storageAccounts'){$copy.properties.allowSharedKeyAccess=$true}
   if($copy.type -eq 'Microsoft.Authorization/roleAssignments'){$copy.Remove('condition')}
-  if($copy.type -eq 'Microsoft.Web/sites'){$copy.properties.siteConfig.appSettings=$defaultApp;$auth=Get-FlexArmArguments $copy.properties.functionAppConfig.deployment.storage.authentication;$copy.properties.functionAppConfig.deployment.storage.authentication=$old.properties.functionAppConfig.deployment.storage.authentication;if($auth[2] -cne "createObject('type', 'StorageAccountConnectionString', 'storageAccountConnectionStringName', 'DEPLOYMENT_STORAGE_CONNECTION_STRING')"){throw 'Default deployment parity failed'}}
+  if($copy.type -eq 'Microsoft.Web/sites'){
+   $copy.properties.functionAppConfig.runtime.version=$oldRuntime.version
+   $copy.properties.siteConfig.appSettings=$defaultApp
+   $auth=Get-FlexArmArguments $copy.properties.functionAppConfig.deployment.storage.authentication
+   if($auth[2] -cne "createObject('type', 'StorageAccountConnectionString', 'storageAccountConnectionStringName', 'DEPLOYMENT_STORAGE_CONNECTION_STRING')"){throw 'Default deployment parity failed'}
+   $copy.properties.functionAppConfig.deployment.storage.authentication=$old.properties.functionAppConfig.deployment.storage.authentication
+  }
   if(($copy|ConvertTo-Json -Depth 100 -Compress) -cne ($old|ConvertTo-Json -Depth 100 -Compress)){throw 'Default resource parity failed'}
  }
  $mutations=@(
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.functionAppConfig.runtime.version='22'},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.functionAppConfig.runtime.version=26},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.functionAppConfig.runtime.version=@('26')},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.functionAppConfig.runtime.name='python'},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].kind='functionapp'},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.serverFarmId='different-plan'},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/serverfarms')[0].sku.name='Y1'},
+  {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/serverfarms')[0].properties.reserved=$false},
   {param($n) $n.parameters.identityOnlyStorage.defaultValue=$true},
   {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Storage/storageAccounts')[0].properties.allowSharedKeyAccess=$true},
   {param($n) @($n.resources|Where-Object type -eq 'Microsoft.Web/sites')[0].properties.functionAppConfig.deployment.storage.authentication="[createObject('type', 'StorageAccountConnectionString')]"},
@@ -81,5 +103,5 @@ try {
   }
   foreach($name in @('AZD_PIM_STORAGE_ACCOUNT_NAME','AZD_CA_STATE_CONTAINER','AZD_CA_POLLING_SCHEDULE','WEBSITE_TIME_ZONE')){if(!(Invoke-FlexGuard $predicate $name $true)){throw 'Real consumer setting lost'};$guardCases++}
  }
- Write-Output "$count compiled security negatives refused; $guardCases actual compiled predicate cases passed; both real consumer shapes and exact default resource/settings parity passed."
+ Write-Output "$count compiled runtime and security negatives refused; $guardCases actual compiled predicate cases passed; both consumer shapes passed Node 26 checks and default parity apart from the verified runtime major."
 }finally{Remove-Item -LiteralPath $scratch -Recurse -Force}
