@@ -25,6 +25,7 @@ Assert-Condition ([int] $parameters.blobDeleteRetentionDays.value -eq 14) 'Exist
 Assert-Condition ([int] $parameters.instanceMemoryMB.value -eq 512) 'The fixture is not right-sized to 512 MB.'
 
 $nested = $deployment.properties.template
+& (Join-Path $PSScriptRoot 'Assert-FlexRuntime.ps1') -Template $nested
 $site = @($nested.resources | Where-Object type -eq 'Microsoft.Web/sites')[0]
 $storage = @($nested.resources | Where-Object type -eq 'Microsoft.Storage/storageAccounts')[0]
 $role = @($nested.resources | Where-Object type -eq 'Microsoft.Authorization/roleAssignments')[0]
