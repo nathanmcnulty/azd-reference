@@ -118,7 +118,7 @@ insufficient. Leave the operation blocked while evidence is incomplete.
 
 ## Hook order and approval
 
-1. **Predown** checks receipts, fresh ARM context, any journal-owned Azure DevOps pipeline definitions and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
+1. **Predown** checks receipts, fresh ARM context, journal-owned Azure DevOps pipeline definitions, service connections and repositories and the dedicated group inventory. It previews external effects but does not delete apps, grants or Azure DevOps objects.
 2. If deployment-owned delete locks exist, a **separate default-No confirmation or exact current unlock-plan hash** authorizes only those IDs. Foreign locks block. If azd's later infrastructure prompt is canceled, these explicitly approved locks remain removed; Azure resources and external authorization remain unchanged.
 3. **Azd** presents its normal infrastructure-deletion confirmation. A generic `--force` is not approval of the hook's unlock or external-cleanup plans.
 4. **Postdown** proves the exact bound resource group/runtime absent, loads the latest journal under its lifetime lock, and creates a fresh external cleanup plan. Directly invoking postdown while Azure remains is rejected.
@@ -219,3 +219,17 @@ response for the exact endpoint or project-qualified repository. The response
 must explicitly include a boolean all-pipelines authorization and an array of
 pipeline IDs with boolean authorization. Missing or incomplete inventories,
 including a permissions-route 404 for a still-present parent, block deletion.
+
+From hooks 4.4.7, PreDown checks these dependencies before lock removal.
+PostDown reads them again for the preview, when rebuilding the approved plan
+and immediately before marking each affected target for deletion. Each
+permission GET must return HTTP 200 without a redirect, Content-Range or
+x-ms-continuationtoken header. The response must be one JSON object with
+unique names at every depth. Top-level error, errors, continuationToken,
+nextLink and @odata.nextLink members block cleanup regardless of case or
+value, including null. A denied pipeline still needs a valid unique ID.
+
+On failure, retain the journal and review a fresh plan after resolving the
+incomplete read. Earlier completed operations keep their checkpoints.
+Independent parent absence checks still apply. These reads provide no
+conditional delete or authority to restore shared resources.

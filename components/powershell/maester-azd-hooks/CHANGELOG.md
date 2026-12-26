@@ -1,5 +1,9 @@
 # Changelog
 
+## 4.4.7
+
+- Check owned Azure DevOps endpoint and repository dependencies before unlock. Require complete, duplicate-free pipeline permission responses at preview and final revalidation as well.
+
 ## 4.4.6
 
 - Add opt-in, read-only inventory review for a proven created group whose infrastructure receipt remains incomplete. Observed IDs remain unclassified.
