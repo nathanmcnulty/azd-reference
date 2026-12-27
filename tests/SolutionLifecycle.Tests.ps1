@@ -161,3 +161,86 @@ Describe 'Local workspace selection' {
     }
 
 }
+
+Describe 'Standalone solution helper synchronization' {
+    BeforeAll {
+        $source = Join-Path $TestDrive reference
+        $sourceHelpers = Join-Path $source 'tooling/solution'
+        New-Item -ItemType Directory -Path $sourceHelpers -Force | Out-Null
+        $sync = Join-Path $source 'tooling/Sync-AzdSolutionHelpers.ps1'
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tooling/Sync-AzdSolutionHelpers.ps1') -Destination $sync
+        $old = "old helper`n"
+        $new = "updated helper`n"
+        $script:upgradePath = 'scripts/Update-Solution.ps1'
+        $script:noticePath = '.github/scripts/solution_release.py'
+        $script:selectorPath = 'scripts/Select-SharedWorkspace.ps1'
+        [IO.File]::WriteAllText((Join-Path $source '.gitattributes'), "* -text`n")
+        git init -q $source
+        foreach ($name in 'Update-Solution.ps1', 'Select-SharedWorkspace.ps1', 'solution_release.py') {
+            [IO.File]::WriteAllText((Join-Path $sourceHelpers $name), $old)
+        }
+        git -C $source add .
+        git -C $source -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm initial
+        foreach ($name in 'Update-Solution.ps1', 'Select-SharedWorkspace.ps1', 'solution_release.py') {
+            [IO.File]::WriteAllText((Join-Path $sourceHelpers $name), $new)
+        }
+        git -C $source add .
+        git -C $source -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm current
+    }
+
+    BeforeEach {
+        $checkout = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        git init -q $checkout
+        [IO.File]::WriteAllText((Join-Path $checkout '.gitattributes'), "* -text`n")
+        foreach ($file in $script:upgradePath, $script:noticePath, $script:selectorPath, '.azure/pilot/.env') {
+            $path = Join-Path $checkout $file
+            New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+            $content = switch ($file) {
+                $script:selectorPath { "solution-specific workspace selector`n" }
+                '.azure/pilot/.env' { "synthetic local state`n" }
+                default { $old }
+            }
+            [IO.File]::WriteAllText($path, $content)
+        }
+        git -C $checkout add -- .gitattributes scripts .github
+        git -C $checkout -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -qm adopted
+    }
+
+    It 'previews known historical copies and updates both supported paths without changing the variant or index' {
+        $upgrade = Join-Path $checkout $script:upgradePath
+        [IO.File]::WriteAllText($upgrade, $old.Replace("`n", "`r`n"))
+        $preview = @(& $sync -TargetPath $checkout)
+        ($preview | Where-Object state -eq 'outdated').path | Should -Be @($script:upgradePath, $script:noticePath)
+        ($preview | Where-Object state -eq 'diverged').path | Should -Be $script:selectorPath
+        [IO.File]::ReadAllText($upgrade) | Should -BeExactly ($old.Replace("`n", "`r`n"))
+        $applied = @(& $sync -TargetPath $checkout -Apply)
+        ($applied | Where-Object state -eq 'updated').path | Should -Be @($script:upgradePath, $script:noticePath)
+        [IO.File]::ReadAllText($upgrade) | Should -BeExactly ($new.Replace("`n", "`r`n"))
+        [IO.File]::ReadAllText((Join-Path $checkout $script:noticePath)) | Should -BeExactly $new
+        [IO.File]::ReadAllText((Join-Path $checkout $script:selectorPath)) | Should -BeExactly "solution-specific workspace selector`n"
+        [IO.File]::ReadAllText((Join-Path $checkout '.azure/pilot/.env')) | Should -BeExactly "synthetic local state`n"
+        @(git -C $checkout diff --cached --name-only).Count | Should -Be 0
+        Test-Path (Join-Path $checkout 'scripts/solution_release.py') | Should -BeFalse
+    }
+
+    It 'does not restore a missing helper or overwrite staged, unstaged, or untracked replacements' {
+        $upgrade = Join-Path $checkout $script:upgradePath
+        $notice = Join-Path $checkout $script:noticePath
+        $untracked = Join-Path $checkout 'scripts/solution_release.py'
+        [IO.File]::WriteAllText($upgrade, "modified helper`n")
+        git -C $checkout add -- $script:upgradePath
+        [IO.File]::WriteAllText($upgrade, $old)
+        Remove-Item -LiteralPath $notice
+        [IO.File]::WriteAllText($untracked, "untracked copy`n")
+        $results = @(& $sync -TargetPath $checkout -Apply)
+        ($results | Where-Object path -eq $script:upgradePath).state | Should -Be 'modified'
+        ($results | Where-Object path -eq $script:noticePath).state | Should -Be 'missing'
+        ($results | Where-Object path -eq 'scripts/solution_release.py').state | Should -Be 'untracked'
+        git -C $checkout show ":$script:upgradePath" | Should -Be 'modified helper'
+        Test-Path -LiteralPath $notice | Should -BeFalse
+        [IO.File]::ReadAllText($untracked) | Should -BeExactly "untracked copy`n"
+        git -C $checkout reset -q HEAD -- $script:upgradePath
+        [IO.File]::WriteAllText($upgrade, "unstaged helper`n")
+        (@(& $sync -TargetPath $checkout -Apply) | Where-Object path -eq $script:upgradePath).state | Should -Be 'modified'
+    }
+}

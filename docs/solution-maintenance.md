@@ -41,6 +41,38 @@ Repeat without `-WhatIf` and test the standalone consumer. The lock records
 the resolved commit and file hashes. Use `-Revision` with a reviewed commit
 for an unpublished candidate. Release each solution on its own schedule.
 
+## Sync adopted solution helpers
+
+Use Reference's committed `tooling/solution` files as the source for the CLI
+upgrade helper, shared workspace selector, and release notice generator. The
+existing portfolio status command can inspect registered local checkouts:
+
+```powershell
+./tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot .. -SolutionHelpers | Format-Table
+```
+
+For registered or unregistered checkouts, preview the exact helper changes and
+then apply them explicitly:
+
+```powershell
+./tooling/Sync-AzdSolutionHelpers.ps1 -TargetPath ../azd-verified-id,../azd-entra-iga
+./tooling/Sync-AzdSolutionHelpers.ps1 -TargetPath ../azd-verified-id,../azd-entra-iga -Apply
+```
+
+`outdated` means the clean file matches a previous Reference blob. Review its
+reported blob IDs with `git diff <installedBlob> <referenceBlob>` from Reference,
+then use `-Apply` to update it in place. Sync checks only the adopted helper paths,
+including PIM's notice generator under `.github/scripts/`. It preserves CRLF
+checkouts, leaves the index and component locks alone, and does not install
+optional helpers. Run from a Reference checkout with history to recognize older copies.
+
+`diverged` means the committed helper differs from known Reference history.
+Review it in the solution, especially ZIP or legacy upgrades, workspace bindings,
+and publisher-specific notices. Port applicable changes manually into those
+variants. Missing, locally edited, untracked, or linked files are flagged
+for review and stay in place. This report is opt-in and uses no component tag.
+Consumer releases still follow their existing approval and provenance checks.
+
 ## Review and verification
 
 Keep the common maintainer workflow in the [`azd-maintain` skill](../skills/azd-maintain/SKILL.md).

@@ -7,6 +7,8 @@ param(
 
     [string] $BaselinePath,
 
+    [switch] $SolutionHelpers,
+
     [switch] $AsJson,
 
     [switch] $FailOnFindings
@@ -220,6 +222,19 @@ foreach ($consumer in @($registry.consumers)) {
 $results = @()
 foreach ($consumer in @($registry.consumers)) {
     $checkoutRoot = Resolve-SafeDirectory -Root $portfolioRootFull -RelativePath ([string] $consumer.checkoutDirectory) -Label 'Checkout directory'
+    if ($SolutionHelpers) {
+        $state = if (-not (Test-Path -LiteralPath $checkoutRoot -PathType Container)) { 'checkoutUnavailable' }
+        elseif ($consumer.solutionRoot -ne '.') { 'nestedSolution' }
+        else { $null }
+        if ($state) {
+            $results += [pscustomobject]@{ consumer = [string] $consumer.id; path = $null; state = $state }
+        }
+        else {
+            $results += @(& (Join-Path $PSScriptRoot 'Sync-AzdSolutionHelpers.ps1') -TargetPath $checkoutRoot |
+                Select-Object @{ Name = 'consumer'; Expression = { $consumer.id } }, path, state, installedBlob, referenceBlob)
+        }
+        continue
+    }
     $consumerFindings = [System.Collections.Generic.List[string]]::new()
     $lock = $null
     $driftResults = @()
@@ -382,6 +397,13 @@ if ($AsJson) {
 }
 else {
     $results
+}
+
+if ($SolutionHelpers) {
+    if ($FailOnFindings -and @($results | Where-Object { $_.state -in 'checkoutUnavailable', 'nestedSolution', 'outdated', 'diverged', 'modified', 'missing', 'unsafe', 'untracked' }).Count -gt 0) {
+        throw 'The portfolio contains unavailable checkouts or helpers requiring review.'
+    }
+    return
 }
 
 $failureStates = 'checkoutUnavailable', 'invalidLock', 'unsafe', 'missing', 'drifted', 'unmanagedTargets', 'sourceMismatch', 'sourceRevisionMismatch', 'installedReleaseTagMissing', 'installedReleaseTagInvalid', 'outdated', 'notAdopted'
