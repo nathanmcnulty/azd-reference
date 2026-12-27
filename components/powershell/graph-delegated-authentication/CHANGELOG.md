@@ -1,5 +1,13 @@
 # Delegated Graph authentication changelog
 
+## 1.3.0
+
+- Default to Microsoft Graph Command Line Tools when `ExpectedClientId` is
+  omitted. The coordinator calls `Connect-MgGraph -Scopes` without supplying a
+  client ID and verifies the SDK client in the resulting context.
+- Continue to verify the tenant, selected account, cloud, context and scopes.
+  Consumers with explicitly configured nondefault clients can still bind them.
+
 ## 1.2.0
 
 - Propose a noninteractive setup-client probe that checks exact delegated permissions and verifies the tenant-owned service principal at initial and retained use.

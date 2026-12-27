@@ -12,8 +12,6 @@ The consuming solution must:
   the component;
 - obtain the expected tenant from its trusted azd/Azure context;
 - provide the exact expected administrator account selected for the run;
-- provide a trusted solution-owned application client ID, independently of any
-  inherited Graph context;
 - choose a harmless read-only probe covered by the requested permissions;
 - select `ContextScope Process` when token caching must stay in the current process;
 - explicitly authorize an interactive broker/browser connection; and
@@ -32,7 +30,6 @@ $scopes = Resolve-AzdGraphScopeSet -Scope @(
 
 $session = Connect-AzdGraphSession `
     -TenantId $tenantId `
-    -ExpectedClientId $solutionClientId `
     -Environment Global `
     -ContextScope Process `
     -ExpectedAccount $administratorUpn `
@@ -79,29 +76,15 @@ CI uses 2.38.0; the Maester setup boundary is additionally tested with exact 2.4
 Installation and update policy remain solution-owned. Offline tests qualify
 coordinator decisions, not real broker/cache behavior.
 
-## Migrating from 0.x
+## Client selection
 
-Version 1.0.0 adds the mandatory `-ExpectedClientId` parameter. Before updating a
-consumer, obtain the tenant-specific solution application's client ID through
-that solution's trusted configuration or explicit application setup. Supply it
-at every `Connect-AzdGraphSession` call site, including noninteractive lifecycle
-hooks. Update mocks and saved test context fixtures to expose the same `ClientId`,
-then synchronize the canonical 1.0.0 component and update the consumer lock using
-the repository's synchronization tooling. Existing 0.x consumer locks remain
-unchanged until the consumer is explicitly migrated.
+Version 1.3.0 uses the Microsoft Graph PowerShell SDK's default Microsoft Graph
+Command Line Tools application when `ExpectedClientId` is omitted. It calls
+`Connect-MgGraph` with the requested scopes and leaves client selection to the
+SDK, then verifies the resulting client ID. Interactive sign-in and consent
+follow the normal SDK and tenant policies.
 
-The ID must be a nonempty GUID. The Microsoft Graph Command Line Tools application
-(`14d82eec-204b-4c2f-b7e8-296a70dab67e`) is rejected; omitting the ID never selects
-the SDK's default application. Never copy an inherited context's client ID into
-the expected value merely to make validation pass. Application creation,
-permission planning, and consent remain the consumer's responsibility.
-
-The same client binding is checked before session reuse and after the one allowed
-normal browser/broker connection. An otherwise matching context with an absent,
-empty, malformed, or different `ClientId` is unusable and is never probed. An
-interactive replacement still requires both `-AllowInteractive` and
-`-AllowContextReplacement` for an inherited mismatched context. Failed post-connect
-proof stops immediately without coordinator retries, alternate-flow requests or
-cache-clearing calls. The SDK-internal limitations above still apply. SDK versions that cannot expose `ClientId` cannot prove this contract;
-update the SDK through the consumer's normal installation policy rather than
-skipping the check.
+Existing callers with an explicitly configured application may still bind that
+client with `-ExpectedClientId`. Inherited and newly connected contexts must
+match the expected client, tenant, cloud, account, context scope, and requested
+permissions before a read-only probe can qualify the session.

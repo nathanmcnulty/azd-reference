@@ -12,6 +12,7 @@ BeforeAll {
     Import-Module $modulePath -Force
     $script:tenantId = [guid]'11111111-1111-4111-8111-111111111111'
     $script:clientId = [guid]'33333333-3333-4333-8333-333333333333'
+    $script:sdkClientId = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
     $script:scopes = @('Policy.Read.All', 'RoleManagement.Read.Directory')
 
     function New-TestGraphContext {
@@ -238,19 +239,41 @@ Describe 'Delegated Microsoft Graph authentication coordination' {
         Should -Invoke Invoke-MgGraphRequest -ModuleName Azd.GraphAuthentication -Times 0
     }
 
-    It 'requires an explicit GUID expected client ID' {
+    It 'makes the expected GUID optional and reuses the matching SDK default context' {
         $parameter = (Get-Command Connect-AzdGraphSession).Parameters['ExpectedClientId']
         $parameter.ParameterType | Should -Be ([guid])
         @($parameter.Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] -and $_.Mandatory }).Count |
-            Should -Be 1
+            Should -Be 0
+        Mock Get-MgContext -ModuleName Azd.GraphAuthentication { New-TestGraphContext -ClientId $script:sdkClientId }
+        $result = Connect-AzdGraphSession -TenantId $tenantId -Scopes $scopes -ExpectedAccount 'admin@example.com' -ProbeUri '/v1.0/me'
+        $result.clientId | Should -BeExactly $script:sdkClientId
+        $result.contextReused | Should -BeTrue
+        Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 0 -Exactly
     }
 
-    It 'rejects invalid or default expected client IDs before any Graph command runs' -ForEach @(
+    It 'uses SDK default connection parameters and verifies the resulting client' {
+        $script:contextCalls = 0
+        Mock Get-MgContext -ModuleName Azd.GraphAuthentication {
+            $script:contextCalls++
+            if ($script:contextCalls -gt 1) { New-TestGraphContext -ClientId $script:sdkClientId }
+        }
+        $result = Connect-AzdGraphSession -TenantId $tenantId -Scopes $scopes -ExpectedAccount 'admin@example.com' -ProbeUri '/v1.0/me' -AllowInteractive
+        $result.clientId | Should -BeExactly $script:sdkClientId
+        $result.connectInvoked | Should -BeTrue
+        Should -Invoke Connect-MgGraph -ModuleName Azd.GraphAuthentication -Times 1 -Exactly -ParameterFilter { -not $PesterBoundParameters.ContainsKey('ClientId') }
+    }
+
+    It 'rejects a nondefault context on the default path before probing' {
+        { Connect-AzdGraphSession -TenantId $tenantId -Scopes $scopes -ExpectedAccount 'admin@example.com' -ProbeUri '/v1.0/me' } |
+            Should -Throw '*context client ID does not match*'
+        Should -Invoke Invoke-MgGraphRequest -ModuleName Azd.GraphAuthentication -Times 0 -Exactly
+    }
+
+    It 'rejects invalid explicit client IDs before any Graph command runs' -ForEach @(
         @{ Name = 'empty GUID'; ExpectedId = [guid]::Empty },
         @{ Name = 'empty string'; ExpectedId = '' },
         @{ Name = 'null'; ExpectedId = $null },
-        @{ Name = 'malformed'; ExpectedId = 'not-a-client-id' },
-        @{ Name = 'SDK default'; ExpectedId = '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
+        @{ Name = 'malformed'; ExpectedId = 'not-a-client-id' }
     ) {
         { Connect-AzdGraphSession -TenantId $tenantId -ExpectedClientId $ExpectedId -Scopes $scopes -ExpectedAccount 'admin@example.com' -ProbeUri '/v1.0/me' -AllowInteractive -AllowContextReplacement } |
             Should -Throw '*ExpectedClientId*'
