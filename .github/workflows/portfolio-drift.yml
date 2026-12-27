@@ -65,25 +65,22 @@ jobs:
           # Let the audit, not the last git exit code, decide the workflow outcome.
           exit 0
 
-      - name: Generate portfolio report
-        id: report
-        shell: pwsh
-        run: |
-          $report = ./portfolio/azd-reference/tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot ./portfolio -AsJson
-          if ([string]::IsNullOrWhiteSpace($report)) { throw 'The portfolio audit did not produce a JSON report.' }
-          Set-Content -LiteralPath ./portfolio-status.json -Value $report -Encoding utf8NoBOM -ErrorAction Stop
-          # The JSON can validly report a native Git metadata lookup failure.
-          exit 0
-
       - name: Audit locks, provenance, drift, and repository baseline
         shell: pwsh
         run: |
           ./portfolio/azd-reference/tooling/Get-AzdPortfolioStatus.ps1 `
-            -PortfolioRoot ./portfolio `
-            -FailOnFindings | Format-Table -AutoSize
+            -PortfolioRoot ./portfolio -AsJson -FailOnFindings | ForEach-Object {
+              Set-Content -LiteralPath ./portfolio-status.json -Value $_ -Encoding utf8NoBOM -ErrorAction Stop
+              $_ | ConvertFrom-Json | Format-Table -AutoSize | Out-Host
+            }
+          if (!(Test-Path -LiteralPath ./portfolio-status.json -PathType Leaf)) {
+            throw 'The portfolio audit did not produce a JSON report.'
+          }
+          # Native Git metadata failures are captured in the report.
+          exit 0
 
       - name: Upload portfolio report
-        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        if: ${{ !cancelled() && hashFiles('portfolio-status.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: portfolio-status

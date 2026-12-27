@@ -38,6 +38,22 @@ Repeat without `-WhatIf` and test the standalone consumer. The lock records
 the resolved commit and file hashes. Use `-Revision` with a reviewed commit
 for an unpublished candidate. Release each solution on its own schedule.
 
+## Review and verification
+
+Keep shared maintainer guidance in Reference. In each consumer, document the
+local validation command and the rules specific to that solution. The
+maintenance skill covers the common pre-merge workflow.
+
+Use the PR and its check results for routine source review. Record a separate
+artifact when a later step consumes it or an operator needs it to verify a
+specific action. Keep records that bind a release to its source, establish
+ownership, prevent duplicate effects, or support cleanup and recovery.
+
+Use explicit approval where a step crosses an authority boundary, such as
+publishing a release, changing repository enforcement, or enabling tenant
+policy. Once approval covers the exact target and action, use the existing
+record for validation and in-scope retries.
+
 ## Share resources and upgrade
 
 PIM and Risk-Based CA can use the same independently managed Log Analytics
