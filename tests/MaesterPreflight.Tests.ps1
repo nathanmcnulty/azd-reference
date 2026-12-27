@@ -251,9 +251,9 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     $state = $global:MaesterPreflightTest
     $state.Values['PERMISSION_PROFILE'] = 'Minimal'
     $parameters.SolutionName = 'azure-devops'
-    Mock Read-MaesterSetupIdentity -ModuleName Maester-UpWizard {
+    Mock Resolve-AzureScopes -ModuleName Maester-UpWizard {
       $global:MaesterPreflightTest.Values['PERMISSION_PROFILE'] = 'Extended'
-      @{ ClientId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'; Account = 'operator@example.com' }
+      ''
     }
     { Invoke-MaesterPreProvision @parameters -MaesterVersion '2.2.0' -Configure } |
       Should -Throw '*profile or selected environment changed before wizard configuration*'
@@ -487,23 +487,13 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     @($state.HttpCalls | Where-Object { $_.Method -eq 'PUT' }).Count | Should -Be 1
   }
 
-  It 'fails before ARM writes and native initialization for missing <field>' -ForEach @(
-    @{ field = 'MAESTER_SETUP_CLIENT_ID' }, @{ field = 'MAESTER_SETUP_ACCOUNT' }
-  ) {
+  It 'initializes infrastructure without delegated client settings' {
     $state = $global:MaesterPreflightTest
-    $state.Values[$field] = ''
-    { Invoke-OfflineAzdUp -Parameters $parameters } | Should -Throw '*required*'
-    $state.HttpCalls.Count | Should -Be 0
-    $state.NativeInitializations | Should -Be 0
-    Test-Path -LiteralPath $state.ReceiptPath | Should -BeFalse
-  }
-
-  It 'rejects an invalid saved setup identity before direct provisioning writes' {
-    $state = $global:MaesterPreflightTest
-    $state.Values.MAESTER_SETUP_CLIENT_ID = '14d82eec-204b-4c2f-b7e8-296a70dab67e'
-    { Invoke-MaesterPreProvision @parameters } | Should -Throw '*tenant-owned*'
-    $state.Prompts.Count | Should -Be 0
-    $state.HttpCalls.Count | Should -Be 0
+    $state.Values.Remove('MAESTER_SETUP_CLIENT_ID')
+    $state.Values.Remove('MAESTER_SETUP_ACCOUNT')
+    Invoke-OfflineAzdUp -Parameters $parameters
+    $state.NativeInitializations | Should -Be 1
+    $state.Events | Should -Not -Contain 'Saved:MAESTER_SETUP_CLIENT_ID'
   }
 
   It 'fails without required interactivity for <solution> before native initialization' -ForEach @(
@@ -652,7 +642,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     $state.ChangeAfterWizard = $field
     $state.ChangedValue = $value
     { Invoke-OfflineAzdUp -Parameters $parameters } | Should -Throw '*target differs*'
-    $state.Events | Should -Contain 'Saved:MAESTER_SETUP_CLIENT_ID'
+    $state.Events | Should -Contain 'Saved:PERMISSION_PROFILE'
     $state.Events | Should -Not -Contain 'Saved:AZURE_TENANT_ID'
     $state.HttpCalls.Count | Should -Be 0
     $state.NativeInitializations | Should -Be 0
@@ -664,7 +654,7 @@ Describe 'Maester preflight before native azd initialization (offline)' {
     $state.ChangeAfterWizard = 'AZURE_LOCATION'
     $state.ChangedValue = 'westus'
     { Invoke-OfflineAzdUp -Parameters $parameters } | Should -Throw '*changed the selected deployment location*'
-    $state.Events | Should -Contain 'Saved:MAESTER_SETUP_CLIENT_ID'
+    $state.Events | Should -Contain 'Saved:PERMISSION_PROFILE'
     $state.Events | Should -Not -Contain 'Saved:AZURE_TENANT_ID'
     $state.HttpCalls.Count | Should -Be 0
     $state.NativeInitializations | Should -Be 0

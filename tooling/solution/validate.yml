@@ -1,0 +1,23 @@
+name: Validate template
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: validation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          for file in azd-*.json infra/main.parameters.json; do
+            python3 -m json.tool "$file" > /dev/null
+          done

@@ -137,9 +137,8 @@ jobs:
               -CandidatesPath ./portfolio-update-plan.json `
               -SelectionDiagnosticsPath ./portfolio-update-selection.json `
               -ConsumerId $env:SELECTED_CONSUMER `
-              -SummaryPath ./portfolio-update-readiness.md `
+              -SummaryPath $env:GITHUB_STEP_SUMMARY `
               -AsJson | Set-Content -LiteralPath ./portfolio-update-readiness.json -Encoding utf8NoBOM
-            Get-Content -LiteralPath ./portfolio-update-readiness.md | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
           }
 
       - name: Upload portfolio report
@@ -152,7 +151,6 @@ jobs:
             portfolio-update-plan.json
             portfolio-update-selection.json
             portfolio-update-readiness.json
-            portfolio-update-readiness.md
           if-no-files-found: error
           retention-days: 30
 

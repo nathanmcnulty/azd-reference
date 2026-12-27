@@ -58,7 +58,7 @@ exact rule and workspace over an ingested synthetic Automation failure. This
 qualifies that bounded provider/evaluation path; recipient delivery and
 deduplication were not exercised. All owned test resources and the managed
 identity were verified absent afterward, with no recoverable workspace tombstone.
-The `REF-015` backlog evidence records the receipt hashes. This does not publish a
+The [historical REF-015 record](https://github.com/nathanmcnulty/azd-reference/blob/7a9acb61881b9be057f17e8c39d97ca9f68c0679/docs/backlog.json#L607) records the receipt hashes. This does not publish a
 release tag or promote the component to stable.
 
 The Bicep 0.42.1-compatible contract does not claim that a non-empty string is a

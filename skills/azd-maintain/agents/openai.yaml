@@ -1,0 +1,4 @@
+interface:
+  display_name: "Maintain AZD solutions"
+  short_description: "Maintain the AZD portfolio and validate lab upgrades"
+  default_prompt: "Use $azd-maintain to make and validate this portfolio change."

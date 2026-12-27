@@ -29,7 +29,7 @@ Describe 'Explicit Function 2.2.0 contract' {
     @(Get-MaesterSetupScopes) | Should -Contain 'Directory.Read.All'
   }
   It 'requires verified Function access without shared session fallback' {
-    { & $grant @request } | Should -Throw '*existing verified Function session*'
+    { & $grant @request } | Should -Throw '*existing verified session for the selected mode*'
     { & $grant @request -Apply } | Should -Throw '*planner mode*'
     $apply=$request.Clone()
     $apply.PlannerMode='FunctionApply'

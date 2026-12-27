@@ -13,7 +13,7 @@ if (missing.length) {
 
 const files = discovered.map((name) => path.resolve("test", name));
 const passingFiles = new Set();
-const tests = run({ files });
+const tests = run({ files, isolation: "none" });
 let incomplete = false;
 tests.on("test:fail", () => {
   incomplete = true;

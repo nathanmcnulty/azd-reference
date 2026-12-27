@@ -30,11 +30,9 @@ produces. A public repository using GitHub CodeQL default setup may have no
 `Analyze (...)` pull-request check; its configured default setup still counts
 as CodeQL coverage and must not be replaced with a fabricated required check.
 
-`portfolio/release-integrity.json` is the migration contract for the stronger
-`SECURITY.md`, signed release-tag, and artifact-attestation standard. See
-[`security-policy.md`](security-policy.md) and
-[`release-integrity.md`](release-integrity.md) for the required content and
-rollout sequence.
+Use the [release guidance](release-integrity.md) for source templates,
+shared components and published binaries. Apply the [security policy](security-policy.md)
+to each independently supported solution.
 
 ## Single-maintainer model
 

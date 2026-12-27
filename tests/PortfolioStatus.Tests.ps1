@@ -254,7 +254,7 @@ updates:
 
     It 'keeps an unavailable checkout and later real drift visible in the workflow report' {
         $workflow = Get-Content -LiteralPath (Join-Path $script:repoRoot '.github/workflows/portfolio-drift.yml') -Raw
-        $stepNames = @('Check out registered public consumers', 'Generate portfolio report', 'Audit locks, provenance, drift, and repository baseline')
+        $stepNames = @('Check out registered public consumers', 'Audit locks, provenance, drift, and repository baseline')
         $stepBodies = @{}
         foreach ($step in $stepNames) {
             $pattern = "(?s)- name: $([regex]::Escape($step))\r?\n.*?run: \|\r?\n(?<code>.*?)(?=\r?\n      - name:|\z)"
@@ -262,7 +262,8 @@ updates:
             $body | Should -Not -BeNullOrEmpty
             $stepBodies[$step] = $body -replace '(?m)^          ', ''
         }
-        $workflow | Should -Match 'if: \$\{\{ !cancelled\(\) && steps\.report\.outcome == ''success'' \}\}'
+        $workflow | Should -Match ([regex]::Escape('if: ${{ !cancelled() && hashFiles(''portfolio-status.json'') != '''' }}'))
+        ([regex]::Matches($workflow, 'Get-AzdPortfolioStatus\.ps1')).Count | Should -Be 1
 
         # Commit a complete baseline fixture, then deliberately drift one of its managed files.
         New-Item -Path (Join-Path $checkout '.azd') -ItemType Directory | Out-Null
@@ -351,8 +352,9 @@ updates:
             @(Get-ChildItem ./portfolio -Force -Filter '.drift-checkout-*').Count | Should -Be 0
             $reportStep = Join-Path $jobRoot 'report.ps1'
             Set-Content -LiteralPath $reportStep -Value @('$ErrorActionPreference = ''Stop''', $stepBodies[$stepNames[1]])
-            & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep
-            $LASTEXITCODE | Should -Be 0
+            $reportLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep 2>&1
+            $LASTEXITCODE | Should -Be 1
+            ($reportLog -join [Environment]::NewLine) | Should -Match 'portfolio contains'
             $report = @(Get-Content -LiteralPath ./portfolio-status.json -Raw | ConvertFrom-Json)
             $report.Count | Should -Be 3
             ($report | Where-Object consumer -eq 'consumer-unavailable').state | Should -Be 'checkoutUnavailable'
@@ -360,23 +362,14 @@ updates:
             $healthy = $report | Where-Object consumer -eq 'consumer-clean'
             $healthy.state | Should -Be 'current'
             @($healthy.findings).Count | Should -Be 0 -Because "healthy findings: $($healthy.findings -join ', ')"
-            $strictStep = Join-Path $jobRoot 'audit.ps1'
-            Set-Content -LiteralPath $strictStep -Value @('$ErrorActionPreference = ''Stop''', $stepBodies[$stepNames[2]])
-            $strictLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $strictStep 2>&1
-            $LASTEXITCODE | Should -Be 1
-            ($strictLog -join [Environment]::NewLine) | Should -Match 'portfolio contains'
-            Test-Path -LiteralPath ./portfolio-status.json -PathType Leaf | Should -BeTrue
-
             # With only a healthy checkout in scope, the same workflow audit passes.
             $jobRegistry = Join-Path $jobReference 'portfolio/consumers.json'
             $onlyHealthy = Get-Content -LiteralPath $jobRegistry -Raw | ConvertFrom-Json
             $onlyHealthy.consumers = @($onlyHealthy.consumers | Where-Object id -eq 'consumer-clean')
             $onlyHealthy | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $jobRegistry
-            & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep
-            $LASTEXITCODE | Should -Be 0
-            $finalReport = Get-Content -LiteralPath ./portfolio-status.json -Raw
-            $strictLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $strictStep 2>&1
-            $LASTEXITCODE | Should -Be 0 -Because "$finalReport`n$($strictLog -join [Environment]::NewLine)"
+            $reportLog = & $processPath -NoLogo -NoProfile -NonInteractive -File $reportStep 2>&1
+            $LASTEXITCODE | Should -Be 0 -Because ($reportLog -join [Environment]::NewLine)
+            @(Get-Content -LiteralPath ./portfolio-status.json -Raw | ConvertFrom-Json).Count | Should -Be 1
 
             # A valid but empty registry must not make a missing report upload eligible.
             $onlyHealthy.consumers = @()

@@ -218,5 +218,10 @@ readback.
 
 Cleanup verified that the disposable resource group, Function App, plan,
 storage account, and both recorded role assignments were absent. Microsoft
-Graph readback confirmed that the system-assigned identity was absent. Broader
-REF-004 acceptance, consumer adoption, and release qualification remain open.
+Graph readback confirmed that the system-assigned identity was absent.
+
+Before wider adoption of identity-only storage, qualify the host, deployment
+and checkpoint identity and RBAC boundaries with the PIM and Risk-Based CA
+consumer shapes. Preserve solution-owned state and delivery, and apply the
+migration and rollback procedure above to any existing host. This is the
+remaining adoption follow-up from REF-004.

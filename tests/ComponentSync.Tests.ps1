@@ -29,7 +29,7 @@ Describe 'Component synchronization' {
         $initialVersion = [string] $initialManifest.version
         $versionParts = [version] $initialVersion
         $nextVersion = '{0}.{1}.0' -f $versionParts.Major, ($versionParts.Minor + 1)
-        & git -C $reference tag "component/deployment-validation/v$initialVersion" $initialRevision
+        & git -C $reference tag -a "component/deployment-validation/v$initialVersion" $initialRevision -m 'Component version fixture'
         if ($LASTEXITCODE -ne 0) { throw 'Unable to tag the Git reference fixture.' }
 
         $sync = Join-Path $reference 'tooling/Sync-AzdComponent.ps1'
@@ -240,13 +240,19 @@ Describe 'Component synchronization' {
         $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
         $manifest.version = $nextVersion
         $manifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+        $sourceModule = Join-Path $reference 'components/powershell/deployment-validation/Azd.DeploymentValidation.psm1'
+        Add-Content -LiteralPath $sourceModule -Value '# fixture added after tag'
         & git -C $reference add --all
         & git -C $reference commit -m 'Advance component fixture' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to advance the component fixture.' }
 
         & $sync -Component deployment-validation -Version $initialVersion -TargetPath $consumer | Out-Null
         $lock = Get-Content -LiteralPath (Join-Path $consumer 'azd-components.lock.json') -Raw | ConvertFrom-Json
         $lock.components[0].version | Should -Be $initialVersion
         $lock.components[0].sourceRevision | Should -Be $initialRevision
+        $vendoredModule = Join-Path $consumer 'scripts/vendor/Azd.DeploymentValidation/Azd.DeploymentValidation.psm1'
+        Get-Content -LiteralPath $vendoredModule -Raw | Should -Not -Match '# fixture added after tag'
+        { & $drift -TargetPath $consumer } | Should -Not -Throw
     }
 
     It 'installs an exact full source revision' {

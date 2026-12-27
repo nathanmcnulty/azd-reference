@@ -5,7 +5,16 @@ Canonical standards, reusable components, and synchronization tooling for the
 
 This repository is an authoring source, not a deployment dependency. Every
 published `azd` template must remain self-contained after `azd init`, even when
-this private repository is unavailable.
+this repository is unavailable.
+
+## Start a solution
+
+Run `./tooling/New-AzdSolution.ps1 -Name azd-example -Destination ../azd-example`
+from a clean reference checkout. The destination must be new. Use `-CliOnly`
+to omit the GUI manifest. Review the sample infrastructure and permissions,
+replace sample checks with real ones and add administrator instructions before
+publishing. See [maintaining solutions](docs/solution-maintenance.md) and the
+[optional Paseo skill](skills/azd-maintain/SKILL.md).
 
 ## Requirements and validation
 
@@ -91,12 +100,9 @@ Track each solution's declared permissions with `azd-permissions.json`. See the
 [comparison tool guide](docs/permission-comparison.md) to inspect shared runtime
 requirements and exact additions for another solution or optional feature.
 
-Track agent work in [`docs/backlog.json`](docs/backlog.json), with a generated
-[review view](docs/backlog.md), using the [agent backlog standard](standards/agent-backlogs.md).
-The [portfolio preparation report](docs/portfolio-backlog.md) links repository
-backlogs, component opportunities, and the proposed focused work waves.
-The [execution record](docs/portfolio-execution.md) captures selected ownership,
-independent reviews, validation, and disposable lab cleanup evidence.
+Track work in the owning repository's GitHub Issues. See the
+[Reference issue list](https://github.com/nathanmcnulty/azd-reference/issues)
+and [contributing guide](CONTRIBUTING.md#issues-and-pull-requests).
 
 ```text
 components/   Versioned component source and component manifests

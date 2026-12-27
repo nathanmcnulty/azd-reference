@@ -490,6 +490,7 @@ Describe 'Canonical selected cleanup Graph session' {
     $script:oldClient=$env:MAESTER_SETUP_CLIENT_ID;$script:oldAccount=$env:MAESTER_SETUP_ACCOUNT
     $env:MAESTER_SETUP_CLIENT_ID='77777777-7777-4777-8777-777777777777';$env:MAESTER_SETUP_ACCOUNT='operator@example.com'
     $global:CleanupFixtureState=@{Scopes=@();Clients=@();Interactive=$null;Replacement=$null}
+    Mock Get-MaesterGraphSetupClientId -ModuleName Maester-PreDownCleanup { '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup {
       param($TenantId,$ClientId,$ExpectedAccount,$Scopes,$AllowInteractive,$AllowContextReplacement)
       $global:CleanupFixtureState.Scopes=@($Scopes);$global:CleanupFixtureState.Interactive=[bool]$AllowInteractive;$global:CleanupFixtureState.Replacement=[bool]$AllowContextReplacement
@@ -504,7 +505,7 @@ Describe 'Canonical selected cleanup Graph session' {
   AfterEach { $env:MAESTER_SETUP_CLIENT_ID=$script:oldClient;$env:MAESTER_SETUP_ACCOUNT=$script:oldAccount }
   It 'selects the complete exact union once and protects original/current/ambient clients plus the access group' {
     InModuleScope Maester-PreDownCleanup {
-      $journal=@{binding=@{tenantId='tenant';setupClientId='33333333-3333-4333-8333-333333333333'};records=@(@{kind='DirectoryRoleAssignment';state='applied';after=@{}},@{kind='EntraApplication';state='applied';after=@{}},@{kind='OAuth2PermissionGrant';state='applied';after=@{}},@{kind='WebAppAuthConfiguration';state='applied';after=@{allowedGroups=@('88888888-8888-4888-8888-888888888888')}})}
+      $journal=@{binding=@{tenantId='tenant';subscriptionId='22222222-2222-4222-8222-222222222222';setupClientId='33333333-3333-4333-8333-333333333333'};records=@(@{kind='DirectoryRoleAssignment';state='applied';after=@{}},@{kind='EntraApplication';state='applied';after=@{}},@{kind='OAuth2PermissionGrant';state='applied';after=@{}},@{kind='WebAppAuthConfiguration';state='applied';after=@{allowedGroups=@('88888888-8888-4888-8888-888888888888')}})}
       $protection=Initialize-MaesterCleanupGraph $journal
       $global:CleanupFixtureState.Scopes | Should -Be @('Application.Read.All','Application.ReadWrite.All','DelegatedPermissionGrant.ReadWrite.All','Directory.Read.All','RoleManagement.ReadWrite.Directory')
       @($protection.clientIds).Count | Should -Be 3
@@ -518,7 +519,7 @@ Describe 'Canonical selected cleanup Graph session' {
   It 'propagates authentication failure without expanding permissions or retrying a different identity' {
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { throw 'selected scope not preconsented' }
     InModuleScope Maester-PreDownCleanup {
-      { Initialize-MaesterCleanupGraph @{binding=@{tenantId='tenant';setupClientId='33333333-3333-4333-8333-333333333333'};records=@(@{kind='GraphAppRoleAssignment';state='applied';after=@{}})} } | Should -Throw '*not preconsented*'
+      { Initialize-MaesterCleanupGraph @{binding=@{tenantId='tenant';subscriptionId='22222222-2222-4222-8222-222222222222';setupClientId='33333333-3333-4333-8333-333333333333'};records=@(@{kind='GraphAppRoleAssignment';state='applied';after=@{}})} } | Should -Throw '*not preconsented*'
     }
     Should -Invoke Assert-GraphAccess -ModuleName Maester-PreDownCleanup -Times 1 -Exactly
     Should -Invoke Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup -Times 0 -Exactly
