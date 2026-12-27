@@ -1,9 +1,7 @@
 # Maester 2.3.0 setup and permission reconciliation
 
-The source-only `maester-azd-hooks` **4.0.3** build retains the 2.1.0 consent contract and
-requires `graph-delegated-authentication` **1.1.0** beside it. Synchronize both
-components from one reviewed immutable Reference revision. No release, tenant
-consent, deployment, or existing-consumer adoption is implied by these sources.
+Use `maester-azd-hooks` **4.6.0** with `graph-delegated-authentication`
+**1.3.0**. Synchronize the component locks from the reviewed Reference commits.
 
 ## Explicit Maester 2.2.0 callers
 
@@ -27,10 +25,9 @@ consumer adoption. The runtime package selection stays with the caller.
 
 ## Keep setup and assessment identities separate
 
-- The setup operator signs in with a tenant-owned, single-tenant public-client
-  application and an explicitly selected administrator account. The client has no
-  secret. Its delegated permissions authorize setup only, subject to the signed-in
-  administrator's roles.
+- The setup operator uses Microsoft Graph Command Line Tools through the normal
+  Graph PowerShell SDK. Delegated permissions authorize setup subject to the
+  signed-in administrator's role and tenant policy.
 - Hosted assessments retain their managed identities or, for Azure DevOps, their
   explicitly selected tenant-owned federated application. Managed identity remains
   the grant command's default. The additional federated contract below requires
@@ -38,78 +35,29 @@ consumer adoption. The runtime package selection stays with the caller.
   Both modes permit only the reviewed assessment/capability manifest. Runtime
   identities do not receive app-granting, directory-role-writing, or
   delegated-consent-management permissions.
-- A human running an interactive assessment should use a separate assessment
-  client with delegated assessment scopes, not the privileged setup client.
 
 The canonical Graph request path no longer acquires tokens from Azure CLI, exposes
 raw Graph access tokens, or replaces the global `Invoke-MgGraphRequest` command.
 ARM and explicitly tenant-bound Exchange token helpers remain separate.
 
-## One-time authorized administrator bootstrap
+## Sign in with Azure CLI and Graph PowerShell
 
-The new setup client cannot create or consent itself. An authorized administrator
-must create it in the selected tenant, or use an already-authorized provisioning
-process. This step is intentionally outside unattended `azd up`.
+Select the tenant and subscription with Azure CLI and azd. Connect to Graph with
+`Connect-MgGraph -TenantId <tenant-id> -Scopes $scopes`. The expected UPN comes
+from the selected Azure CLI user. Use `MAESTER_SETUP_ACCOUNT` for an explicit
+operator override.
 
-1. In Microsoft Entra App registrations, register a clearly named setup-only app
-   for **Accounts in this organizational directory only**.
-2. Add a **Mobile and desktop applications** public-client redirect of
-   `http://localhost`. For Windows broker sign-in also add
-   `ms-appx-web://Microsoft.AAD.BrokerPlugin/<client-id>`.
-3. In the enterprise application, require assignment and assign only designated
-   setup administrators/groups. Review the app's delegated scope union below and
-   grant the necessary administrator consent explicitly. App registration and
-   `requiredResourceAccess` declarations alone do not constitute consent.
-4. Record the nonsecret identifiers in the selected azd environment:
-   `MAESTER_SETUP_CLIENT_ID` and `MAESTER_SETUP_ACCOUNT` (administrator UPN), plus
-   the already-required `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`.
+The base setup scope union is `Application.Read.All`,
+`AppRoleAssignment.ReadWrite.All`, and `Directory.Read.All`. Teams adds
+`RoleManagement.ReadWrite.Directory`. The report Web App adds
+`Application.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and
+`Group.Read.All`. The operator's Entra roles and tenant consent policy still
+apply. [App-role assignment permissions](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignments?view=graph-rest-1.0)
 
-For the base Graph application-role assignment operation, the setup scope union
-is `Application.Read.All`, `AppRoleAssignment.ReadWrite.All`, and
-`Directory.Read.All` (organization/domain validation). Selecting Teams adds
-`RoleManagement.ReadWrite.Directory`. Selecting the optional Easy Auth Web App
-adds `Application.ReadWrite.All`, `DelegatedPermissionGrant.ReadWrite.All`, and
-`Group.Read.All`. Exchange and Azure service authorization remain separate.
-
-Review this union before establishing the setup client's consent. Scope expansion
-on a later upgrade requires new explicit approval; there is no self-consent API
-call, `.default` request, coordinator-requested device-code fallback, or automatic
-broad scope retry. SDK-internal authentication behavior is qualified separately
-below.
-The operator also needs appropriate directory/workload roles. Granting Microsoft
-Graph application permissions requires Privileged Role Administrator or Global
-Administrator; consent scopes alone do not supply that role.
-
-Microsoft's [custom delegated client guidance](https://learn.microsoft.com/en-us/powershell/microsoftgraph/authentication-commands?view=graph-powershell-1.0#use-delegated-access-with-a-custom-application-for-microsoft-graph-powershell)
-and [application-role assignment permissions](https://learn.microsoft.com/en-us/graph/api/serviceprincipal-post-approleassignments?view=graph-rest-1.0)
-are the bootstrap references. Do not enable extra authentication flows merely to
-avoid a failed normal browser/broker login.
-
-## One verified session for the selected setup union
-
-Choose optional setup features first, then call `Get-MaesterSetupScopes` with
-those choices. Initialize `Assert-GraphAccess` with that complete union, tenant,
-client, and account. Maester explicitly requires `ContextScope Process`; an
-inherited CurrentUser context is refused, so use a fresh `pwsh -NoProfile` process.
-An exact Process context can be reused within that process. `-AllowInteractive`
-permits one SDK login request when necessary;
-`-AllowContextReplacement` is a separate explicit choice to replace an incompatible
-inherited session. An exact matching context is reused only after a read-only
-probe. A wrong tenant, cloud, client, account, authentication type or missing scope
-fails closed. Setup additionally verifies the client belongs to this tenant and
-has a single-tenant public-client registration.
-
-Process scope selects in-memory token caching, but Graph 2.41 still has shared
-on-disk authentication-record and internal fallback behavior. It is not a complete
-cache-isolation guarantee. No live login is qualified by the mocked setup tests;
-review the [SDK limitations](graph-authentication.md) before native sign-in and
-stop if an unexpected device-code flow appears. The coordinator never requests
-an alternate flow or performs a global disconnect/cache cleanup itself.
-
-Use `Invoke-GraphRestRequest` for subsequent Graph operations. It verifies the
-captured session again before each request and never reconnects at a write
-boundary. Do not call the SDK directly from migrated setup code. No Graph access
-is needed merely to collect wizard options in preprovision.
+`Assert-GraphAccess` verifies the SDK client, tenant, account and scope union
+and reuses a matching SDK session. Subsequent Graph operations recheck the
+captured session before dispatch. ARM, Azure DevOps, and Exchange continue to
+use tenant-bound Azure CLI credentials. [SDK session behavior](graph-authentication.md)
 
 ## Full/Minimal and separate write capabilities
 

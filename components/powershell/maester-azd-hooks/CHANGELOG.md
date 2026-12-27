@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.6.0
+
+- Use the standard Graph PowerShell SDK client for delegated setup and cleanup.
+  Select the expected account from Azure CLI or an explicit UPN override.
+- Remove the setup app prompt and tenant-owned app lookup. Keep exact runtime
+  identity, scope, plan and ownership checks.
+
 ## 4.5.2
 
 - Propose an explicit first-install Automation journal for the reviewed 2.2.0 grant plan and the exact unused Ready receipt. Hold both lifecycle locks through setup. No adoption, recovery or deletion authority is added.
