@@ -5,6 +5,8 @@ Describe 'Independent solution maintenance' {
         $project = Join-Path $TestDrive project
         $script:upgrade = Join-Path $root 'tooling/solution/Update-Solution.ps1'
         & "$root/tooling/New-AzdSolution.ps1" -Name azd-sample -Destination $source
+        $manifest = Join-Path $source 'azure.yaml'
+        [IO.File]::WriteAllText($manifest, [IO.File]::ReadAllText($manifest).Replace('template: azd-sample@', 'template: example/azd-sample@'))
         $PSNativeCommandUseErrorActionPreference = $true
         git init -q $source
         git -C $source config user.name Test
@@ -13,12 +15,16 @@ Describe 'Independent solution maintenance' {
         git -C $source -c commit.gpgsign=false commit -qm initial
         git -C $source tag --no-sign v0.1.0
         git clone -q $source $project
-        (Get-Content "$source/azure.yaml" -Raw).Replace('@0.1.0','@0.2.0') | Set-Content -NoNewline "$source/azure.yaml"
+        (Get-Content "$source/azure.yaml" -Raw).Replace('@0.1.0','@0.2.0-rc.1') | Set-Content -NoNewline "$source/azure.yaml"
+        git -C $source add azure.yaml
+        git -C $source -c commit.gpgsign=false commit -qm prerelease
+        git -C $source tag --no-sign v0.2.0-rc.1
+        (Get-Content "$source/azure.yaml" -Raw).Replace('@0.2.0-rc.1','@0.2.0') | Set-Content -NoNewline "$source/azure.yaml"
         Set-Content "$source/CHANGELOG.md" 'Release'
         Set-Content "$source/.github/workflows/release-only.yml" 'name: Release only'
         git -C $source add .
         git -C $source -c commit.gpgsign=false commit -qm upgrade
-        git -C $source tag --no-sign v0.2.0
+        git -C $source tag --no-sign -a v0.2.0 -m 'Review this transition.' -m 'Azd-Impact: permissions'
         Push-Location $source
         try {
             $script:metadata = python3 -c 'import scripts.solution_release as m, json; print(json.dumps(m.release("0.2.0", m.git("rev-parse", "HEAD"), "permissions", "Review consent")))' | ConvertFrom-Json
@@ -38,6 +44,38 @@ Describe 'Independent solution maintenance' {
         $script:metadata.transitions[0].breaking | Should -BeFalse
         $script:metadata.transitions[0].notes | Should -Be 'Review consent'
     }
+    It 'uses manual review by default and binds opted-in notices to the annotated tag object' {
+        $generator = Join-Path $root 'tooling/solution/solution_release.py'
+        $PSNativeCommandUseErrorActionPreference = $false
+        Push-Location -LiteralPath $source
+        try {
+            $revision = git rev-parse HEAD
+            $tagObject = git rev-parse refs/tags/v0.2.0
+            $manual = & python3 -B $generator --template-notice 0.2.0 $revision | ConvertFrom-Json
+            $manual.transitions[0].breaking | Should -BeTrue
+            $explicit = & python3 -B $generator --template-notice 0.2.0 $revision routine | ConvertFrom-Json
+            $explicit.transitions[0].breaking | Should -BeFalse
+            @(& python3 -B $generator --template-notice 0.2.1 $revision).Count | Should -Be 0
+            $tagged = & python3 -B $generator --from-tag v0.2.0 $revision $tagObject | ConvertFrom-Json
+            $tagged.transitions[0].permissionsChanged | Should -BeTrue
+            $tagged.transitions[0].notes | Should -BeExactly 'Review this transition.'
+            $null = & python3 -B $generator --from-tag v0.2.0 $revision ('0' * 40) 2>$null
+            $LASTEXITCODE | Should -Not -Be 0
+            $null = & python3 -B $generator --from-tag v0.1.0 (git rev-parse v0.1.0) 2>$null
+            $LASTEXITCODE | Should -Not -Be 0
+        } finally { Pop-Location }
+    }
+
+    It 'upgrades a repository-prefixed prerelease to the matching stable release' {
+        $prerelease = Join-Path $TestDrive prereleaseProject
+        git clone -q --branch v0.2.0-rc.1 $source $prerelease
+        Push-Location -LiteralPath $prerelease
+        try {
+            & $script:upgrade -Source $source -From v0.2.0-rc.1 -To v0.2.0 -Apply
+            Get-Content -LiteralPath azure.yaml -Raw | Should -Match 'template: example/azd-sample@0\.2\.0\r?\n'
+        } finally { Pop-Location }
+    }
+
     It 'previews, refuses conflicts, and applies without overwriting environment or local configuration' {
         Push-Location $project
         try {

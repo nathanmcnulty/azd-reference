@@ -111,6 +111,11 @@ Follow [release guidance](../standards/release-integrity.md). The GUI reads
 `azd-solution-update.json` on demand. The publisher describes the immediately
 previous stable version. Skipped or unidentified versions need manual review.
 Check permissions and migration notes even when only configuration changed.
+The shared generator supports reviewed release inputs, an annotated tag with
+an `Azd-Impact` trailer, and template-matched notices for existing publishers.
+A template-matched notice requires manual review unless the publisher provides
+an explicit impact. Tagged notices bind to the verified tag object when the
+workflow supplies it.
 
 From the root of an initialized project, use the helper from the exact reviewed
 target release in a separate trusted Git checkout containing both tags.
@@ -119,7 +124,9 @@ target release in a separate trusted Git checkout containing both tags.
 ../upstream/scripts/Update-Solution.ps1 -Source ../upstream -From v1.0.0 -To v1.1.0
 ```
 
-Preview checks whether the patch applies. Resolve conflicts and repeat with
+The common helper accepts repository-prefixed template identities and can
+upgrade a tagged prerelease to the matching stable version. Preview checks
+whether the patch applies. Resolve conflicts and repeat with
 `-Apply` when ready. The helper works with ordinary `azd init` directories,
 preserves existing LF or CRLF files, and leaves `.azure/`, reports, and
 development workflows in place. Inspect the upgraded files before running
