@@ -5,15 +5,25 @@ List visible Log Analytics workspaces or bind an independently managed workspace
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]+$')][string] $Environment,
+    [Parameter(Mandatory)]
+    [ValidateScript({
+        $_ -cmatch '\A[A-Za-z0-9_.()-]{1,64}\z' -and $_ -notmatch '\A\.+\z' -and
+            -not ($IsWindows -and ($_.EndsWith('.') -or
+                $_ -match '\A(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|\z)'))
+    }, ErrorMessage = 'Specify a valid azd environment name.')]
+    [string] $Environment,
     [string] $ResourceId,
+    [ValidatePattern('^[A-Z][A-Z0-9_]+$')]
+    [string] $VariablePrefix,
     [switch] $Apply
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+$projectRoot = Split-Path -Parent $PSScriptRoot
+
 function Get-Setting([string] $Key) {
-    $value = azd env get-value $Key -e $Environment --no-prompt 2>$null
+    $value = azd -C $projectRoot env get-value $Key -e $Environment --no-prompt 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $value) { throw "Missing $Key in the selected environment." }
     return "$value".Trim()
 }
@@ -35,21 +45,27 @@ $targetGroup = Get-Setting AZURE_RESOURCE_GROUP
 if ($targetGroup -eq $group) { throw 'The deployment group cannot own the shared workspace.' }
 $groupInfo = az group show --name $group --subscription "$subscription" --query '{environment:tags."azd-env-name"}' -o json --only-show-errors
 if ($LASTEXITCODE -ne 0) { throw 'Cannot verify workspace resource group.' }
-if (($groupInfo | ConvertFrom-Json).environment) { throw 'Choose an independently managed group outside azd teardown.' }
-$raw = az resource show --ids $ResourceId --query '{id:id,location:location,state:properties.provisioningState}' -o json --only-show-errors
+$groupMetadata = $groupInfo | ConvertFrom-Json -AsHashtable
+if ($null -eq $groupMetadata -or -not $groupMetadata.Contains('environment')) {
+    throw 'Cannot verify workspace resource group.'
+}
+if ($groupMetadata.environment) { throw 'Choose an independently managed group outside azd teardown.' }
+$raw = az resource show --ids $ResourceId --subscription "$subscription" --query '{id:id,location:location,state:properties.provisioningState}' -o json --only-show-errors
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read the selected workspace.' }
 $workspace = $raw | ConvertFrom-Json
 if ($workspace.id -ne $ResourceId -or $workspace.state -ne 'Succeeded' -or $workspace.location -notmatch '^[a-zA-Z0-9]+$') {
     throw 'Workspace identity, provisioning or location could not be validated.'
 }
-$solution = (Select-String -Path ./azure.yaml -Pattern '^name:\s+([\w-]+)\s*$').Matches.Groups[1].Value
-$prefix = switch ($solution) {
-    'azd-pim' { 'AZD_PIM_SENTINEL_WORKSPACE' }
-    'azd-risk-based-ca' { 'AZD_CA_LOG_ANALYTICS_WORKSPACE' }
-    default { throw 'This template has no shared workspace input.' }
+$solution = (Select-String -LiteralPath (Join-Path $projectRoot 'azure.yaml') -Pattern '^name:\s+([\w-]+)\s*$').Matches.Groups[1].Value
+$prefix = if ($VariablePrefix) { $VariablePrefix } else {
+    switch ($solution) {
+        'azd-pim' { 'AZD_PIM_SENTINEL_WORKSPACE' }
+        'azd-risk-based-ca' { 'AZD_CA_LOG_ANALYTICS_WORKSPACE' }
+    }
 }
 if ($Apply) {
-    azd env set "${prefix}_RESOURCE_ID=$ResourceId" "${prefix}_LOCATION=$($workspace.location)" -e $Environment --no-prompt
+    if (-not $prefix) { throw 'Specify the workspace variable prefix defined by the solution.' }
+    azd -C $projectRoot env set "${prefix}_RESOURCE_ID=$ResourceId" "${prefix}_LOCATION=$($workspace.location)" -e $Environment --no-prompt
     if ($LASTEXITCODE -ne 0) { throw 'Failed to save workspace settings.' }
 }
 $workspace

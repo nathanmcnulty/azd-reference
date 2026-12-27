@@ -15,6 +15,7 @@ Describe 'Independent solution maintenance' {
         git clone -q $source $project
         (Get-Content "$source/azure.yaml" -Raw).Replace('@0.1.0','@0.2.0') | Set-Content -NoNewline "$source/azure.yaml"
         Set-Content "$source/CHANGELOG.md" 'Release'
+        Set-Content "$source/.github/workflows/release-only.yml" 'name: Release only'
         git -C $source add .
         git -C $source -c commit.gpgsign=false commit -qm upgrade
         git -C $source tag --no-sign v0.2.0
@@ -53,19 +54,70 @@ Describe 'Independent solution maintenance' {
             { & $script:upgrade $source v0.1.0 v0.2.0 -Apply } | Should -Throw
         } finally { Pop-Location }
     }
+
+    It 'upgrades an initialized CRLF template without Git metadata and preserves local state' {
+        $standalone = Join-Path $TestDrive standalone
+        New-Item -ItemType Directory -Path $standalone | Out-Null
+        git clone -q --branch v0.1.0 $source (Join-Path $TestDrive baseline)
+        Get-ChildItem -LiteralPath (Join-Path $TestDrive baseline) -Force |
+            Where-Object Name -ne '.git' | Copy-Item -Destination $standalone -Recurse
+        $manifest = Join-Path $standalone azure.yaml
+        $original = [IO.File]::ReadAllText($manifest).Replace("`r`n", "`n").Replace("`n", "`r`n")
+        [IO.File]::WriteAllText($manifest, $original)
+        $environment = Join-Path $standalone '.azure/pilot.v1(test)/.env'
+        $report = Join-Path $standalone 'reports/local.json'
+        foreach ($path in $environment, $report) {
+            New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
+            [IO.File]::WriteAllText($path, 'local state')
+        }
+        Push-Location $standalone
+        try {
+            & $script:upgrade $source v0.1.0 v0.2.0
+            [IO.File]::ReadAllText($manifest) | Should -BeExactly $original
+            $changed = $original.Replace('  provider: bicep', '  provider: locally-edited')
+            [IO.File]::WriteAllText($manifest, $changed)
+            { & $script:upgrade $source v0.1.0 v0.2.0 -Apply } | Should -Throw
+            [IO.File]::ReadAllText($manifest) | Should -BeExactly $changed
+            [IO.File]::WriteAllText($manifest, $original)
+            & $script:upgrade $source v0.1.0 v0.2.0 -Apply
+            [IO.File]::ReadAllText($manifest) | Should -BeExactly ($original.Replace('@0.1.0', '@0.2.0'))
+            foreach ($path in $environment, $report) {
+                [IO.File]::ReadAllText($path) | Should -BeExactly 'local state'
+            }
+            Test-Path .git | Should -BeFalse
+            Test-Path .github/workflows/release-only.yml | Should -BeFalse
+        } finally { Pop-Location }
+    }
+
+    It 'scaffolds optional CLI and workspace files without changing the default template' {
+        $cli = Join-Path $TestDrive cli
+        & "$root/tooling/New-AzdSolution.ps1" -Name azd-cli -Destination $cli -CliOnly -SharedWorkspace
+        Test-Path "$cli/azd-gui.json" | Should -BeFalse
+        Test-Path "$cli/SECURITY.md" | Should -BeTrue
+        Test-Path "$cli/scripts/Select-SharedWorkspace.ps1" | Should -BeTrue
+        Test-Path "$source/azd-gui.json" | Should -BeTrue
+        Test-Path "$source/scripts/Select-SharedWorkspace.ps1" | Should -BeFalse
+    }
+
 }
 
 Describe 'Local workspace selection' {
     BeforeAll {
-        $script:picker = Join-Path (Split-Path $PSScriptRoot) 'tooling/solution/Select-SharedWorkspace.ps1'
+        $root = Split-Path $PSScriptRoot
+        $workspaceProject = Join-Path $TestDrive 'workspace consumer'
+        & "$root/tooling/New-AzdSolution.ps1" -Name azd-sample -Destination $workspaceProject -SharedWorkspace
+        $script:picker = Join-Path $workspaceProject 'scripts/Select-SharedWorkspace.ps1'
         $subscriptionId = '12345678-1234-1234-1234-123456789012'
         $workspaceId = "/subscriptions/$subscriptionId/resourceGroups/shared/providers/Microsoft.OperationalInsights/workspaces/logs"
         function azd {
-            if ($args[1] -eq 'set') { $mockState.saved = $args; return }
-            if ($args[2] -eq 'AZURE_SUBSCRIPTION_ID') { return $subscriptionId }
+            if ($args[0] -ne '-C' -or $args[1] -ne $workspaceProject) { throw 'Wrong project root.' }
+            $global:LASTEXITCODE = 0
+            if ($args[3] -eq 'set') { $mockState.saved = $args; return }
+            if ($args[4] -eq 'AZURE_SUBSCRIPTION_ID') { return $subscriptionId }
             return 'deployment'
         }
         function az {
+            $global:LASTEXITCODE = 0
             if ($args[0] -eq 'group') { return @{environment=$mockState.owner} | ConvertTo-Json }
             @{id=$workspaceId;location='westus';state='Succeeded'} | ConvertTo-Json
         }
@@ -88,11 +140,24 @@ Describe 'Local workspace selection' {
         @{template='azd-pim';key='AZD_PIM_SENTINEL_WORKSPACE'}
         @{template='azd-risk-based-ca';key='AZD_CA_LOG_ANALYTICS_WORKSPACE'}
     ) {
-        Set-Content azure.yaml "name: $template"
-        (& $script:picker dev $workspaceId).location | Should -Be 'westus'
+        Set-Content (Join-Path $workspaceProject azure.yaml) "name: $template"
+        (& $script:picker 'dev.v1(test)' $workspaceId).location | Should -Be 'westus'
         $mockState.saved | Should -BeNullOrEmpty
-        & $script:picker dev $workspaceId -Apply
+        & $script:picker 'dev.v1(test)' $workspaceId -Apply
+        $mockState.saved | Should -Contain 'dev.v1(test)'
         $mockState.saved | Should -Contain "${key}_RESOURCE_ID=$workspaceId"
         $mockState.saved | Should -Contain "${key}_LOCATION=westus"
     }
+
+    It 'accepts an explicit prefix for a new solution and rejects path-only environment names' {
+        Set-Content (Join-Path $workspaceProject azure.yaml) 'name: azd-sample'
+        foreach ($invalid in '.', '..', '...') {
+            { & $script:picker $invalid $workspaceId } | Should -Throw '*valid azd environment name*'
+        }
+        { & $script:picker dev $workspaceId -Apply } | Should -Throw '*variable prefix*'
+        & $script:picker 'pilot.v1(test)' $workspaceId -VariablePrefix AZD_SAMPLE_WORKSPACE -Apply
+        $mockState.saved | Should -Contain "AZD_SAMPLE_WORKSPACE_RESOURCE_ID=$workspaceId"
+        $mockState.saved | Should -Contain 'AZD_SAMPLE_WORKSPACE_LOCATION=westus'
+    }
+
 }

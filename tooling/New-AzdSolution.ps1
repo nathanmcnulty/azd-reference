@@ -7,12 +7,13 @@ Create a self-contained solution in a new directory.
 param(
     [Parameter(Mandatory)][ValidatePattern('^azd-[a-z0-9]+(-[a-z0-9]+)*$', Options='None')][string] $Name,
     [Parameter(Mandatory)][string] $Destination,
-    [switch] $CliOnly
+    [switch] $CliOnly,
+    [switch] $SharedWorkspace
 )
 $ErrorActionPreference = 'Stop'
 $source = Join-Path (Split-Path $PSScriptRoot) skeleton
 $target = New-Item -ItemType Directory -Path $Destination
-foreach ($namePart in '.gitignore','.gitattributes','infra','scripts','azure.yaml','azd-permissions.json','azd-components.lock.json') {
+foreach ($namePart in '.gitignore','.gitattributes','SECURITY.md','infra','scripts','azure.yaml','azd-permissions.json','azd-components.lock.json') {
     Copy-Item -LiteralPath (Join-Path $source $namePart) -Destination $target.FullName -Recurse
 }
 if (!$CliOnly) { Copy-Item -LiteralPath (Join-Path $source azd-gui.json) -Destination $target.FullName }
@@ -26,5 +27,8 @@ Copy-Item -LiteralPath "$PSScriptRoot/solution/release.yml" -Destination $workfl
 Copy-Item -LiteralPath "$PSScriptRoot/solution/validate.yml" -Destination $workflows.FullName
 Copy-Item -LiteralPath "$PSScriptRoot/solution/solution_release.py" -Destination (Join-Path $target.FullName scripts)
 Copy-Item -LiteralPath "$PSScriptRoot/solution/Update-Solution.ps1" -Destination (Join-Path $target.FullName scripts)
+if ($SharedWorkspace) {
+    Copy-Item -LiteralPath "$PSScriptRoot/solution/Select-SharedWorkspace.ps1" -Destination (Join-Path $target.FullName scripts)
+}
 Copy-Item -LiteralPath "$PSScriptRoot/../.github/workflows/dependency-review.yml" -Destination $workflows.FullName
 $target.FullName

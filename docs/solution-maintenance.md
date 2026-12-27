@@ -14,14 +14,17 @@ unchanged package and compiled infrastructure.
 ## Start or update a solution
 
 Run from Reference with PowerShell 7.6. Use a new destination for scaffolding.
-Add `-CliOnly` to omit the GUI manifest.
+Add `-CliOnly` to omit the GUI manifest. Add `-SharedWorkspace` when the
+solution supports binding to an independently managed Log Analytics workspace.
 
 ```powershell
 ./tooling/New-AzdSolution.ps1 -Name azd-example -Destination ../azd-example
 ```
 
 Replace the sample resource group, partial permissions and validation checks.
-The starter includes fast pull request checks and manual release publishing.
+The starter includes a security policy, Bicep and JSON checks, and manual
+source release publishing. Keep feature tests and deployment validation in
+the solution repository.
 Keep issues in GitHub. Use the [maintenance skill](../skills/azd-maintain/SKILL.md)
 for pre-merge testing. Retain ownership, cleanup and recovery state used by
 runtime code. Report unexpected differences in the PR.
@@ -66,22 +69,32 @@ sources, retention and ingestion cost. In the GUI queue, select a workspace
 and review each installation separately. The GUI lists visible workspaces,
 so check ownership before selecting one. In the CLI, use the solution's
 `scripts/Select-SharedWorkspace.ps1` to preview a choice and `-Apply` to
-save the pair locally. Uninstall each consumer separately.
+save the pair locally. For a new solution, use `-VariablePrefix` with the
+prefix read by its own parameter mapping, such as `AZD_SAMPLE_WORKSPACE`.
+The helper saves the `_RESOURCE_ID` and `_LOCATION` values together. Wire those
+inputs and any GUI fields in the solution. Verify the delete set and uninstall
+each consumer separately.
 
 Follow [release guidance](../standards/release-integrity.md). The GUI reads
 `azd-solution-update.json` on demand. The publisher describes the immediately
 previous stable version. Skipped or unidentified versions need manual review.
 Check permissions and migration notes even when only configuration changed.
 
-From a Git-backed project with a separate trusted clone containing both
-matching version tags, preview the source patch before applying it.
+From the root of an initialized project, use the helper from the exact reviewed
+target release in a separate trusted Git checkout containing both tags.
 
 ```powershell
-./scripts/Update-Solution.ps1 -Source ../upstream -From v1.0.0 -To v1.1.0
+../upstream/scripts/Update-Solution.ps1 -Source ../upstream -From v1.0.0 -To v1.1.0
 ```
 
-Review the changes between tags. Repeat with `-Apply` only after resolving
-conflicts. Inspect the working tree before running `azd up`. The helper
-leaves `.azure/` in place. For a legacy version mismatch, compare the tagged
-sources manually. The GUI can prepare a supported release in a new directory.
-Neither route deploys automatically.
+Preview checks whether the patch applies. Resolve conflicts and repeat with
+`-Apply` when ready. The helper works with ordinary `azd init` directories,
+preserves existing LF or CRLF files, and leaves `.azure/`, reports, and
+development workflows in place. Inspect the upgraded files before running
+`azd up` separately.
+
+Risk-Based CA uses the source publisher and this upgrade pattern. PIM uses
+the same release notice generator with its own deployment ZIP, attestation
+workflow and handling for its historical v1 template. Those release and
+migration steps belong with PIM. The GUI can preview and apply a verified
+transition for the two CLI pilots. Other consumers can use the local helper.
