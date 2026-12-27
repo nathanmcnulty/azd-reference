@@ -20,6 +20,7 @@ $runtimeId="$groupId/providers/$provider/runtime"; $lockId="$runtimeId/providers
 $global:DownChildState=@{
   Scenario=$Scenario; Tenant=$tenant; Client=$client; Principal=$principal; GroupId=$groupId; RuntimeId=$runtimeId; Group=$null; ArmPresent=$false
   Locks=@($lockId); LockDeletes=0; GraphDeletes=0; Connections=@(); Context=$null
+  SdkClient='14d82eec-204b-4c2f-b7e8-296a70dab67e'
   Values=@{AZURE_ENV_NAME='down-child';AZURE_TENANT_ID=$tenant;AZURE_SUBSCRIPTION_ID=$subscription;AZURE_RESOURCE_GROUP='rg-down-child';AZURE_LOCATION='eastus2'}
 }
 foreach ($name in @('AZURE_ENV_NAME','AZURE_TENANT_ID','AZURE_SUBSCRIPTION_ID','AZURE_RESOURCE_GROUP','SECURITY_GROUP_OBJECT_ID','EASY_AUTH_SECURITY_GROUP_OBJECT_ID')) { [Environment]::SetEnvironmentVariable($name,$null) }
@@ -83,15 +84,15 @@ Import-Module (Join-Path $hookRoot 'Maester-OwnershipJournal.psm1')
 function global:Get-MgEnvironment { [pscustomobject]@{Name='Global'} }
 function global:Get-MgContext { $global:DownChildState.Context }
 function New-ChildGraphContext {
-  param([string[]]$Scopes)
-  return [pscustomobject]@{TenantId=$tenant;ClientId=$client;Account='admin@example.com';Environment='Global';AuthType='Delegated';ContextScope='Process';Scopes=$Scopes}
+  param([string[]]$Scopes, [string]$ContextScope='Process')
+  return [pscustomobject]@{TenantId=$tenant;ClientId=$global:DownChildState.SdkClient;Account='admin@example.com';Environment='Global';AuthType='Delegated';ContextScope=$ContextScope;Scopes=$Scopes}
 }
 function global:Connect-MgGraph {
   [CmdletBinding()]
   param($TenantId,$ClientId,$Environment,$Scopes,$ContextScope,$ClientTimeout,[switch]$NoWelcome)
   $s=$global:DownChildState
   $s.Connections+=,@{TenantId=$TenantId;ClientId=$ClientId;Environment=$Environment;Scopes=@($Scopes);ContextScope=$ContextScope;Parameters=@($PSBoundParameters.Keys)}
-  $s.Context=New-ChildGraphContext $Scopes
+  $s.Context=New-ChildGraphContext -Scopes $Scopes -ContextScope $ContextScope
 }
 Add-Type 'public class MaesterDownFixtureNotFound : System.Exception { public int ResponseStatusCode { get { return 404; } } }'
 function global:Invoke-MgGraphRequest {

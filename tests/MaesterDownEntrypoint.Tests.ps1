@@ -74,7 +74,7 @@ Describe 'Actual canonical down entrypoint in a fresh PowerShell process' {
     $result.JournalUnchanged | Should -BeTrue
   }
 
-  It 'selects one fresh Process login inside the child for <SolutionName> using the existing exact scope union' -ForEach @(
+  It 'selects one fresh standard SDK login inside the child for <SolutionName> using the existing exact scope union' -ForEach @(
     @{SolutionName='automation-account'},@{SolutionName='function-app'},@{SolutionName='container-app-job'},@{SolutionName='azure-devops'}
   ) {
     $result=Invoke-DownChild PostFreshLogin -SolutionName $SolutionName
@@ -82,9 +82,10 @@ Describe 'Actual canonical down entrypoint in a fresh PowerShell process' {
     $result.InitialContextAbsent | Should -BeTrue
     $result.Connections.Count | Should -Be 1
     $connection=$result.Connections[0]
-    $connection.ContextScope | Should -BeExactly 'Process'
+    $connection.ContextScope | Should -BeExactly 'CurrentUser'
     $connection.TenantId | Should -BeExactly '11111111-1111-4111-8111-111111111111'
-    $connection.ClientId | Should -BeExactly '33333333-3333-4333-8333-333333333333'
+    $connection.ClientId | Should -BeNullOrEmpty
+    $connection.Parameters | Should -Not -Contain 'ClientId'
     @($connection.Scopes | Sort-Object) | Should -Be @('Application.Read.All','AppRoleAssignment.ReadWrite.All','Directory.Read.All')
     $connection.Parameters | Should -Not -Contain 'UseDeviceAuthentication'
     $connection.Parameters | Should -Not -Contain 'AccessToken'
