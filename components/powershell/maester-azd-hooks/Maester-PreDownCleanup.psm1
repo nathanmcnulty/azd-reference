@@ -74,8 +74,8 @@ function Invoke-MaesterCleanupArmRequest {
   if ($ResourceId -match '^/subscriptions/([0-9a-f-]{36})(?:/|$)') { $targetSubscription=$Matches[1] }
   $token = Get-AzCliAccessToken -Resource 'https://management.azure.com/' -SubscriptionId $targetSubscription -TenantId $Binding.tenantId
   if (-not $token) { throw 'Current tenant-bound ARM authentication is required for cleanup.' }
-  $request = @{Method=$Method; Uri="https://management.azure.com${ResourceId}?api-version=$ApiVersion$Query"; Headers=@{Authorization="Bearer $token"}; SkipHttpErrorCheck=$true; MaximumRedirection=0; ErrorAction='Stop'}
   if ($ReadAbsenceProof) {
+    $request = @{Method=$Method; Uri="https://management.azure.com${ResourceId}?api-version=$ApiVersion$Query"; Headers=@{Authorization="Bearer $token"}; SkipHttpErrorCheck=$true; MaximumRedirection=0; ErrorAction='Stop'}
     if ($Method -cne 'GET' -or $Query) { throw 'Cleanup absence proof requires an exact ARM GET.' }
     $response = Invoke-WebRequest @request
     $status = $response.StatusCode
@@ -83,7 +83,7 @@ function Invoke-MaesterCleanupArmRequest {
     $absenceBody = if ($status -is [int] -and $status -eq 404) { $response.Content }
   } else {
     $status = 0
-    $value = Invoke-RestMethod @request -StatusCodeVariable status -ResponseHeadersVariable responseHeaders
+    $value = Invoke-RestMethod -Method $Method -Uri "https://management.azure.com${ResourceId}?api-version=$ApiVersion$Query" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -ErrorAction Stop
     if ($status -eq 404) { return @{StatusCode=404; Value=$null} }
   }
   if ($null -ne $responseHeaders -and $responseHeaders.ContainsKey('x-ms-continuationtoken') -and @($responseHeaders['x-ms-continuationtoken']).Count -gt 0) { throw 'Cleanup inventory has an unhandled continuation token; refusing incomplete verification.' }
@@ -108,28 +108,8 @@ function Invoke-MaesterCleanupAdoRequest {
   if ($Path -notmatch '^/(?:[0-9a-f-]{36}/)?_apis/[A-Za-z0-9_/?=&.%,-]+$' -or $Path -match '%(?!20|27|2F|2f|3A|3a)' -or $Path.Contains('..')) { throw 'Unsupported cleanup Azure DevOps route.' }
   $token = Get-AzCliAccessToken -Resource '499b84ac-1321-427f-aa17-267ca6975798' -SubscriptionId $Binding.subscriptionId -TenantId $Binding.tenantId
   if (-not $token) { throw 'Current tenant-bound Azure DevOps authentication is required.' }
-  $request = @{
-    Method=$Method; Uri="$($organizationUrl.TrimEnd('/'))$Path"; Headers=@{Authorization="Bearer $token"}
-    SkipHttpErrorCheck=$true; MaximumRedirection=0; ErrorAction='Stop'
-  }
-  if ($Method -eq 'GET' -and $Path -match '/_apis/pipelines/pipelinepermissions/(endpoint|repository)/') {
-    # Preserve duplicate keys until the exact decoder checks the entire response.
-    $response = Invoke-WebRequest @request
-    if ($response.StatusCode -isnot [int] -or $response.StatusCode -ne 200 -or
-        $response.Headers -isnot [Collections.IDictionary] -or $response.Content -isnot [string]) {
-      throw 'Cleanup requires a complete HTTP 200 Azure DevOps pipeline-permissions inventory.'
-    }
-    foreach ($name in $response.Headers.psbase.Keys) {
-      if ($name -in 'Content-Range','x-ms-continuationtoken') {
-        throw 'Cleanup cannot use a ranged or paginated Azure DevOps pipeline-permissions inventory.'
-      }
-    }
-    try { $value = ConvertFrom-MaesterExactJsonObject $response.Content }
-    catch { throw 'Cleanup requires one exact JSON object for the Azure DevOps pipeline-permissions inventory.' }
-    return @{StatusCode=200; Value=$value}
-  }
   $status = 0
-  $value = Invoke-RestMethod @request -StatusCodeVariable status -ResponseHeadersVariable responseHeaders
+  $value = Invoke-RestMethod -Method $Method -Uri "$($organizationUrl.TrimEnd('/'))$Path" -Headers @{Authorization="Bearer $token"} -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable responseHeaders -ErrorAction Stop
   if ($status -eq 404) { return @{StatusCode=404; Value=$null} }
   if ($null -ne $responseHeaders -and $responseHeaders.ContainsKey('x-ms-continuationtoken') -and @($responseHeaders['x-ms-continuationtoken']).Count -gt 0) { throw 'Cleanup inventory has an unhandled continuation token; refusing incomplete verification.' }
   if ($status -lt 200 -or $status -ge 300) { throw "Azure DevOps cleanup request failed with HTTP $status; absence was not established." }
@@ -138,61 +118,15 @@ function Invoke-MaesterCleanupAdoRequest {
 
 function Assert-MaesterCleanupCollection {
   param($Response, [string]$Label)
-  if ($Response.StatusCode -ne 200) { throw "$Label collection did not return HTTP 200; dependent ownership cannot be established." }
+  if ($Response.StatusCode -eq 404) { throw "$Label collection was not found; dependent ownership cannot be established." }
   if ($null -ne (Get-MaesterCleanupField $Response.Value '@odata.nextLink') -or $null -ne (Get-MaesterCleanupField $Response.Value 'nextLink') -or $null -ne (Get-MaesterCleanupField $Response.Value 'continuationToken')) { throw "$Label inventory is paginated; refusing an incomplete dependency inventory." }
   $value = Get-MaesterCleanupField $Response.Value 'value'
   if ($value -isnot [Collections.IList]) { throw "$Label response does not contain an exact array value inventory." }
   return ,@($value)
 }
 
-function Assert-MaesterCleanupPipelinePermissions {
-  param($Response, [string]$ResourceType, [string]$ResourceId)
-  $inventory = $Response.Value
-  if ($Response.StatusCode -isnot [int] -or $Response.StatusCode -ne 200 -or $null -eq $inventory) {
-    throw 'Cleanup requires a complete Azure DevOps pipeline-permissions inventory.'
-  }
-  # ConvertFrom-Json -AsHashtable preserves case. Check names even for empty or null values.
-  $names = if ($inventory -is [Collections.IDictionary]) { $inventory.psbase.Keys } else { $inventory.PSObject.Properties.Name }
-  foreach ($name in $names) {
-    if ($name -in 'error','errors','continuationToken','nextLink','@odata.nextLink') {
-      throw 'Cleanup requires a complete Azure DevOps pipeline-permissions inventory.'
-    }
-  }
-  $resource = Get-MaesterCleanupField $inventory 'resource'
-  $type = Get-MaesterCleanupField $resource 'type'
-  $id = Get-MaesterCleanupField $resource 'id'
-  if ($type -isnot [string] -or $id -isnot [string] -or
-      -not $type.Equals($ResourceType, [StringComparison]::Ordinal) -or
-      -not $id.Equals($ResourceId, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Azure DevOps pipeline-permissions inventory does not match the requested resource.'
-  }
-  $all = Get-MaesterCleanupField (Get-MaesterCleanupField $inventory 'allPipelines') 'authorized'
-  $pipelines = Get-MaesterCleanupField $inventory 'pipelines'
-  if ($all -isnot [bool] -or $pipelines -isnot [Collections.IList]) {
-    throw 'Azure DevOps pipeline-permissions inventory requires a boolean allPipelines authorization and an exact pipelines array.'
-  }
-  $seen = [Collections.Generic.HashSet[long]]::new()
-  foreach ($pipeline in $pipelines) {
-    $pipelineId = Get-MaesterCleanupField $pipeline 'id'
-    $authorized = Get-MaesterCleanupField $pipeline 'authorized'
-    if (($pipelineId -isnot [int] -and $pipelineId -isnot [long]) -or
-        $pipelineId -le 0 -or $pipelineId -gt [int]::MaxValue -or
-        $authorized -isnot [bool] -or -not $seen.Add($pipelineId)) {
-      throw 'Azure DevOps pipeline-permissions inventory requires unique positive pipeline IDs and boolean authorization.'
-    }
-  }
-  return @{ AllAuthorized = $all; AuthorizedPipelines = @($pipelines | Where-Object { Get-MaesterCleanupField $_ 'authorized' }) }
-}
-
 function Assert-MaesterCleanupEqual {
-  param($Actual, $Expected, [string]$Label, [switch]$CaseSensitive, [switch]$Ordinal)
-  if ($Ordinal) {
-    $comparison = if ($CaseSensitive) { [StringComparison]::Ordinal } else { [StringComparison]::OrdinalIgnoreCase }
-    if ($Actual -isnot [string] -or -not [string]::Equals($Actual, $Expected, $comparison)) {
-      throw "Cleanup conflict: $Label no longer matches the recorded exact tuple."
-    }
-    return
-  }
+  param($Actual, $Expected, [string]$Label, [switch]$CaseSensitive)
   $equal = if ($CaseSensitive) { [string]$Actual -ceq [string]$Expected } else { [string]$Actual -ieq [string]$Expected }
   if ($null -eq $Actual -or -not $equal) { throw "Cleanup conflict: $Label no longer matches the recorded exact tuple." }
 }
@@ -210,9 +144,6 @@ function Assert-MaesterCleanupJournal {
   foreach ($record in $records) {
     if ($record.kind -cnotin $script:CleanupKinds) { throw "Unsupported cleanup operation kind '$($record.kind)'." }
     if ($record.state -in @('pending','conflict')) { throw "Cleanup blocked by $($record.state) operation '$($record.operationId)'; resolve its exact remote outcome first." }
-    if ($record.kind -ceq 'AdoPipeline' -and $record.state -ceq 'deleting' -and $null -eq (Get-MaesterCleanupField $record 'deleteStatusCode')) {
-      throw "Pipeline operation '$($record.operationId)' has deletion intent without durable DELETE acknowledgement. Reconcile its exact outcome before retrying."
-    }
     if ($record.state -eq 'deleted') { continue }
     if ($record.ownership -eq 'Mutation' -and $record.kind -ne 'WebAppAuthConfiguration') {
       $parentId = [string](Get-MaesterCleanupField $record 'coveredByOperationId')
@@ -329,11 +260,11 @@ function Get-MaesterOwnedCleanupScopes {
 }
 
 function Initialize-MaesterCleanupGraph {
-  param($Journal, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement, [switch]$RecoveryReadOnly)
+  param($Journal, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement)
   $binding = $Journal.binding
   $ambientClient = if (Get-Command Get-MgContext -ErrorAction SilentlyContinue) { [string](Get-MaesterCleanupField (Get-MgContext) 'ClientId') } else { '' }
-  $selectedScopes = if ($RecoveryReadOnly) { @('Application.Read.All','Directory.Read.All') } else { @(Get-MaesterCleanupScopes $Journal) }
-  if (-not $RecoveryReadOnly) { Write-Host "Postdown selected delegated Graph scopes: $($selectedScopes -join ', ')" }
+  $selectedScopes=@(Get-MaesterCleanupScopes $Journal)
+  Write-Host "Postdown selected delegated Graph scopes: $($selectedScopes -join ', ')"
   Assert-GraphAccess -TenantId $binding.tenantId -SubscriptionId $binding.subscriptionId -Scopes $selectedScopes -AllowInteractive:$AllowInteractiveGraphLogin -AllowContextReplacement:$AllowGraphContextReplacement
   $currentClient = Get-MaesterGraphSetupClientId -TenantId $binding.tenantId
   $clients = @($binding.setupClientId, $currentClient, $ambientClient | Where-Object { $_ } | Sort-Object -Unique)
@@ -494,13 +425,12 @@ function Assert-MaesterCleanupGraphParent {
 
 function Assert-MaesterCleanupAdoAuthority {
   param($Record, $Binding)
-  $useOrdinal = $Record.kind -ceq 'AdoPipeline'
   $connection = Invoke-MaesterCleanupAdoRequest $Binding GET '/_apis/connectionData?connectOptions=1&lastChangeId=-1&lastChangeId64=-1'
-  if ($connection.StatusCode -ne 200) { throw 'The exact Azure DevOps organization could not be verified.' }
-  Assert-MaesterCleanupEqual (Get-MaesterCleanupField $connection.Value 'instanceId') $Record.expected.organizationId 'Azure DevOps organization ID' -Ordinal:$useOrdinal
+  if ($connection.StatusCode -eq 404) { throw 'The exact Azure DevOps organization could not be verified.' }
+  Assert-MaesterCleanupEqual (Get-MaesterCleanupField $connection.Value 'instanceId') $Record.expected.organizationId 'Azure DevOps organization ID'
   $project = Invoke-MaesterCleanupAdoRequest $Binding GET "/_apis/projects/$($Record.expected.projectId)?api-version=7.1"
-  if ($project.StatusCode -ne 200) { throw 'The exact Azure DevOps project could not be verified.' }
-  Assert-MaesterCleanupEqual (Get-MaesterCleanupField $project.Value 'id') $Record.expected.projectId 'Azure DevOps project ID' -Ordinal:$useOrdinal
+  if ($project.StatusCode -eq 404) { throw 'The exact Azure DevOps project could not be verified.' }
+  Assert-MaesterCleanupEqual (Get-MaesterCleanupField $project.Value 'id') $Record.expected.projectId 'Azure DevOps project ID'
 }
 
 function Get-MaesterCleanupExchangeObject {
@@ -531,7 +461,6 @@ function Get-MaesterCleanupTarget {
   $kind = $Record.kind
   $expected = $Record.expected
   $ids = $Record.exactIds
-  $deleteStatus = Get-MaesterCleanupField $Record 'deleteStatusCode'
   $path = ''; $provider = ''; $response = $null
   if ($kind -ceq 'WebAppAuthConfiguration') {
     $id = $expected.webAppResourceId
@@ -583,20 +512,7 @@ function Get-MaesterCleanupTarget {
   }
   elseif ($provider -eq 'Arm') { $api=if ($kind -eq 'ResourceLock') {'2016-09-01'} else {'2022-04-01'}; $response=Invoke-MaesterCleanupArmRequest $binding GET $path $api }
   elseif ($provider -eq 'Ado') { $response=Invoke-MaesterCleanupAdoRequest $binding GET $path }
-  if ($response.StatusCode -eq 404) {
-    $snapshot=@{absent=$true}
-    if ($kind -ceq 'AdoPipeline') {
-      if ($null -eq $deleteStatus) {
-        throw "Pipeline operation '$($Record.operationId)' returned HTTP 404 without durable DELETE acknowledgement. Reconcile its exact outcome before retrying."
-      }
-      $snapshot.deleteStatusCode=$deleteStatus
-    }
-    return @{operationId=$Record.operationId;kind=$kind;action='AlreadyAbsent';provider=$provider;target=$path;snapshot=$snapshot}
-  }
-  if ($response.StatusCode -ne 200) { throw 'Exact provider target did not return HTTP 200.' }
-  if ($kind -ceq 'AdoPipeline' -and $null -ne $deleteStatus) {
-    throw "The acknowledged Azure DevOps pipeline DELETE for '$($Record.operationId)' is not yet verified absent. Reconcile its exact definition before continuing."
-  }
+  if ($response.StatusCode -eq 404) { return @{operationId=$Record.operationId;kind=$kind;action='AlreadyAbsent';provider=$provider;target=$path;snapshot=@{absent=$true}} }
   $value=$response.Value
   switch ($kind) {
     GraphAppRoleAssignment {
@@ -657,24 +573,16 @@ function Get-MaesterCleanupTarget {
       if ($exact.Count -ne 1) { throw 'Cleanup conflict: exact Exchange role assignment is no longer bound to the recorded directory principal.' }
     }
     AdoPipeline {
-      $observedId=Get-MaesterCleanupField $value 'id'
-      if (($observedId -isnot [int] -and $observedId -isnot [long]) -or $observedId -ne [long]$ids.pipelineId) {
-        throw 'Cleanup conflict: Azure DevOps pipeline ID no longer matches the recorded exact tuple.'
-      }
-      if (Get-MaesterCleanupField $expected 'pipelineName') {
-        Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'name') $expected.pipelineName 'pipeline name' -CaseSensitive -Ordinal
-      }
-      Assert-MaesterCleanupEqual (Get-MaesterCleanupField (Get-MaesterCleanupField $value 'project') 'id') $expected.projectId 'pipeline project' -Ordinal
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'id') $ids.pipelineId 'Azure DevOps pipeline ID'
+      if (Get-MaesterCleanupField $expected 'pipelineName') { Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'name') $expected.pipelineName 'pipeline name' -CaseSensitive }
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField (Get-MaesterCleanupField $value 'project') 'id') $expected.projectId 'pipeline project'
       $repository=Get-MaesterCleanupField $value 'repository'
-      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $repository 'id') $expected.repositoryId 'pipeline repository' -Ordinal
-      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $repository 'defaultBranch') $expected.branch 'pipeline branch' -CaseSensitive -Ordinal
-      Assert-MaesterCleanupEqual (Get-MaesterCleanupField (Get-MaesterCleanupField $value 'process') 'yamlFilename') $expected.yamlPath 'pipeline YAML path' -CaseSensitive -Ordinal
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $repository 'id') $expected.repositoryId 'pipeline repository'
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $repository 'defaultBranch') $expected.branch 'pipeline branch' -CaseSensitive
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField (Get-MaesterCleanupField $value 'process') 'yamlFilename') $expected.yamlPath 'pipeline YAML path' -CaseSensitive
       $revision=Get-MaesterCleanupField $ids 'pipelineRevision' (Get-MaesterCleanupField $ids 'revision' (Get-MaesterCleanupField $Record.after 'revision'))
       if ($null -eq $revision) { throw 'Pipeline receipt has no exact revision; refusing deletion of potentially changed shared work.' }
-      $observedRevision=Get-MaesterCleanupField $value 'revision'
-      if (($observedRevision -isnot [int] -and $observedRevision -isnot [long]) -or $observedRevision -ne [long]$revision) {
-        throw 'Cleanup conflict: pipeline revision no longer matches the recorded exact tuple.'
-      }
+      Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'revision') $revision 'pipeline revision'
     }
     AdoServiceConnection {
       Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'id') $ids.serviceConnectionId 'Azure DevOps endpoint ID'
@@ -708,14 +616,17 @@ function Get-MaesterCleanupTarget {
         }
       }
       $permissions=Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/pipelines/pipelinepermissions/endpoint/$($ids.serviceConnectionId)?api-version=7.1-preview.1"
-      $verifiedPermissions=Assert-MaesterCleanupPipelinePermissions $permissions 'endpoint' $ids.serviceConnectionId
-      if ($verifiedPermissions.AllAuthorized) {
-        $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'endpoint' -and $_.expected.resourceId -ceq $ids.serviceConnectionId })
-        if ($allGrant.Count -ne 1) { throw 'Endpoint all-pipelines permission is not covered by its exact owned mutation receipt.' }
-        $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines endpoint dependents'
-        Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines endpoint dependent'
+      if ($permissions.StatusCode -ne 404) {
+        $all=Get-MaesterCleanupField (Get-MaesterCleanupField $permissions.Value 'allPipelines') 'authorized' $false
+        if ($all) {
+          $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'endpoint' -and $_.expected.resourceId -ceq $ids.serviceConnectionId })
+          if ($allGrant.Count -ne 1) { throw 'Endpoint all-pipelines permission is not covered by its exact owned mutation receipt.' }
+          $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines endpoint dependents'
+          Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines endpoint dependent'
+        }
+        $authorized=@((Get-MaesterCleanupField $permissions.Value 'pipelines' @()) | Where-Object { Get-MaesterCleanupField $_ 'authorized' $false })
+        Assert-MaesterCleanupKnownChildren $authorized @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'endpoint-authorized pipeline'
       }
-      Assert-MaesterCleanupKnownChildren $verifiedPermissions.AuthorizedPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'endpoint-authorized pipeline'
     }
     AdoRepository {
       Assert-MaesterCleanupEqual (Get-MaesterCleanupField $value 'id') $ids.repositoryId 'Azure DevOps repository ID'
@@ -734,14 +645,17 @@ function Get-MaesterCleanupTarget {
       }
       $repoResourceId="$($expected.projectId).$($ids.repositoryId)"
       $permissions=Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/pipelines/pipelinepermissions/repository/$repoResourceId`?api-version=7.1-preview.1"
-      $verifiedPermissions=Assert-MaesterCleanupPipelinePermissions $permissions 'repository' $repoResourceId
-      if ($verifiedPermissions.AllAuthorized) {
-        $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'repository' -and $_.expected.resourceId -ceq $repoResourceId })
-        if ($allGrant.Count -ne 1) { throw 'Repository all-pipelines permission is not covered by its exact owned mutation receipt.' }
-        $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines repository dependents'
-        Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines repository dependent'
+      if ($permissions.StatusCode -ne 404) {
+        $all=Get-MaesterCleanupField (Get-MaesterCleanupField $permissions.Value 'allPipelines') 'authorized' $false
+        if ($all) {
+          $allGrant=@($Journal.records | Where-Object { $_.kind -ceq 'AdoPipelineAuthorization' -and $_.coveredByOperationId -ceq $Record.operationId -and $_.after.allPipelinesAuthorized -eq $true -and $_.expected.resourceType -ceq 'repository' -and $_.expected.resourceId -ceq $repoResourceId })
+          if ($allGrant.Count -ne 1) { throw 'Repository all-pipelines permission is not covered by its exact owned mutation receipt.' }
+          $projectPipelines=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?api-version=7.1") 'all-pipelines repository dependents'
+          Assert-MaesterCleanupKnownChildren $projectPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'all-pipelines repository dependent'
+        }
+        $authorized=@((Get-MaesterCleanupField $permissions.Value 'pipelines' @()) | Where-Object { Get-MaesterCleanupField $_ 'authorized' $false })
+        Assert-MaesterCleanupKnownChildren $authorized @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'repository-authorized pipeline'
       }
-      Assert-MaesterCleanupKnownChildren $verifiedPermissions.AuthorizedPipelines @(Get-MaesterCleanupKnownIds $Journal AdoPipeline pipelineId) 'repository-authorized pipeline'
       $pullRequests=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/git/repositories/$($ids.repositoryId)/pullrequests?searchCriteria.status=all&api-version=7.1") 'repository pull requests'
       if ($pullRequests.Count) { throw 'Repository contains pull requests not owned by the setup receipt; preserving user collaboration.' }
       $definitions=Assert-MaesterCleanupCollection (Invoke-MaesterCleanupAdoRequest $binding GET "/$($expected.projectId)/_apis/build/definitions?repositoryId=$($ids.repositoryId)&repositoryType=TfsGit&api-version=7.1") 'repository pipeline dependents'
@@ -807,13 +721,7 @@ function Invoke-MaesterCleanupDelete {
     Ado {
       $path=$Entry.target
       if ($Record.kind -eq 'AdoServiceConnection') { $path=$path.Replace('?api-version=7.1', "?projectIds=$($Record.expected.projectId)&api-version=7.1") }
-      $response=Invoke-MaesterCleanupAdoRequest $Binding DELETE $path
-      if ($Record.kind -ceq 'AdoPipeline') {
-        if ($response.StatusCode -notin @(200, 204)) {
-          throw "Exact Azure DevOps pipeline DELETE returned HTTP $($response.StatusCode) without acknowledgement. Reconcile its exact outcome before retrying."
-        }
-        return $response.StatusCode
-      }
+      $null=Invoke-MaesterCleanupAdoRequest $Binding DELETE $path
     }
     Exchange {
       if ($Record.kind -eq 'ExchangeServicePrincipal') { Remove-ServicePrincipal -Identity $Record.exactIds.exchangeServicePrincipalId -Confirm:$false -ErrorAction Stop }
@@ -842,13 +750,6 @@ function Test-MaesterOwnedCleanupPreDown {
     $journal=Get-MaesterOwnershipJournal -Session $session
     Assert-MaesterCleanupJournal $journal
     Assert-MaesterCleanupArmAuthority $journal.binding
-    # Check owned ADO targets and their dependencies before unlocking Azure.
-    # PostDown independently repeats these reads during planning and before DELETE.
-    $protection=@{clientIds=@();objectIds=@()}
-    foreach ($record in @($journal.records | Where-Object { $_.kind -cin 'AdoPipeline','AdoServiceConnection','AdoRepository' -and $_.state -cne 'deleted' })) {
-      $target=Get-MaesterCleanupTarget $record $journal $protection
-      if ($record.kind -ceq 'AdoPipeline' -and $target.action -cne 'Delete') { throw 'The owned Azure DevOps pipeline could not be verified before down. Reconcile the exact definition before retrying.' }
-    }
     $infraPath=Join-Path $PSScriptRoot 'Maester-InfrastructureOwnership.psm1'
     if (-not (Test-Path -LiteralPath $infraPath)) { throw 'Infrastructure ownership receipt verification is unavailable; refusing azd down.' }
     Import-Module $infraPath -ErrorAction Stop
@@ -905,10 +806,7 @@ function Invoke-MaesterOwnedCleanupPostDown {
       if ($fresh.action -cne $entry.action -or (Get-MaesterCleanupHash $fresh) -cne (Get-MaesterCleanupHash $entry)) { throw 'The exact cleanup target changed after approval; review a fresh plan.' }
       $null=Set-MaesterOwnedOperationState -Session $session -OperationId $record.operationId -State deleting
       if ($entry.action -eq 'Delete') {
-        $deleteStatus=Invoke-MaesterCleanupDelete $entry $record $journal.binding
-        if ($record.kind -ceq 'AdoPipeline') {
-          $null=Set-MaesterOwnedOperationState -Session $session -OperationId $record.operationId -State deleting -DeleteStatusCode $deleteStatus
-        }
+        Invoke-MaesterCleanupDelete $entry $record $journal.binding
         $absent=$false
         for ($attempt=1; $attempt -le 6; $attempt++) {
           if (Test-MaesterCleanupExactAbsence $entry $record $journal.binding) { $absent=$true; break }
@@ -943,71 +841,6 @@ function Invoke-MaesterOwnedCleanupPostDown {
   } finally { if ($null -ne $session) { $session.Dispose() } }
 }
 
-function Get-MaesterExternalRecoveryReview {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][string]$ProjectRoot,
-    [Parameter(Mandatory)][Collections.IDictionary]$Binding
-  )
-
-  $session = Open-MaesterOwnershipJournal -ProjectRoot $ProjectRoot -Binding $Binding -RequireExisting
-  try {
-    $snapshot = Get-MaesterOwnershipJournal -Session $session -IncludeSnapshotDigest
-    $journal = $snapshot.Journal
-    $result = [ordered]@{
-      Status = 'Blocked'
-      JournalSnapshotSha256 = $snapshot.SnapshotSha256
-      Reason = 'ReadOnlyReview'
-      UnreviewedRecordCount = 0
-      Observations = @()
-    }
-    $graphKinds = @('EntraApplication','EntraServicePrincipal')
-    $reviewable = @($journal.records | Where-Object {
-      $_.state -cin @('applied','deleted') -and $_.ownership -ceq 'Created' -and
-      $_.kind -cin ($graphKinds + 'AdoRepository')
-    })
-    $result.UnreviewedRecordCount = $journal.records.Count - $reviewable.Count
-    if (-not $reviewable.Count) { return [pscustomobject]$result }
-
-    try {
-      Get-AzCliSubscriptionContext -SubscriptionId $journal.binding.subscriptionId -TenantId $journal.binding.tenantId | Out-Null
-    } catch {
-      $result.Reason = 'SubscriptionVerificationFailed'
-      $result.UnreviewedRecordCount = $journal.records.Count
-      return [pscustomobject]$result
-    }
-    $graphProtection = $null
-    if (@($reviewable | Where-Object { $_.kind -cin $graphKinds }).Count) {
-      try { $graphProtection = Initialize-MaesterCleanupGraph $journal -RecoveryReadOnly }
-      catch { $graphProtection = $null }
-    }
-    $result.Observations = @(foreach ($record in $reviewable) {
-      $protection = if ($record.kind -cin $graphKinds) { $graphProtection } else { @{clientIds=@();objectIds=@()} }
-      $observation = 'Unresolved'
-      if ($null -ne $protection) {
-        try {
-          $target = Get-MaesterCleanupTarget $record $journal $protection
-          $observation = switch -CaseSensitive ($target.action) {
-            AlreadyAbsent { if ($record.kind -ceq 'AdoRepository') { 'Unresolved' } else { 'NotFound' } }
-            Delete { if ($record.state -ceq 'deleted') { 'PreviouslyDeletedTargetPresent' } else { 'RecordedTupleMatches' } }
-            default { 'Unresolved' }
-          }
-        } catch {
-          # Provider errors and exact targets can contain private identifiers.
-          $observation = 'Unresolved'
-        }
-      }
-      [pscustomobject]@{
-        RecordSha256 = Get-MaesterCleanupHash $record
-        Kind = $record.kind
-        State = $record.state
-        Observation = $observation
-      }
-    })
-    return [pscustomobject]$result
-  } finally { $session.Dispose() }
-}
-
 function Get-MaesterOwnedCleanupPlan {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][Collections.IDictionary]$Binding, [switch]$AllowInteractiveGraphLogin, [switch]$AllowGraphContextReplacement)
@@ -1031,12 +864,11 @@ function Invoke-MaesterAzureDevOpsPreDownCleanup {
 
 function Resolve-MaesterCleanupBinding {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$SolutionName, [Parameter(Mandatory)][string]$TenantId, [Parameter(Mandatory)][string]$SubscriptionId, [guid]$InfrastructureOwnershipId = [guid]::Empty)
+  param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$SolutionName, [Parameter(Mandatory)][string]$TenantId, [Parameter(Mandatory)][string]$SubscriptionId)
   if ($EnvironmentName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$' -or $SolutionName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$') { throw 'Explicit valid environment and solution names are required to resolve a cleanup binding.' }
   foreach ($id in @($TenantId,$SubscriptionId)) { $guid=[guid]::Empty; if (-not [guid]::TryParse($id,[ref]$guid) -or $guid -eq [guid]::Empty) { throw 'Explicit nonempty selected tenant and subscription GUIDs are required.' } }
   $root=[IO.Path]::GetFullPath($ProjectRoot)
   $path=Join-Path $root ".azure/$EnvironmentName/maester-setup-ownership.json"
-  if ($InfrastructureOwnershipId -ne [guid]::Empty) { $path += ".$($InfrastructureOwnershipId.ToString('N'))" }
   $ancestor=$path
   while ($ancestor) {
     try { $attributes=[IO.File]::GetAttributes($ancestor) } catch [IO.FileNotFoundException] { $attributes=$null } catch [IO.DirectoryNotFoundException] { $attributes=$null }
@@ -1051,9 +883,6 @@ function Resolve-MaesterCleanupBinding {
   foreach ($anchor in @{environmentName=$EnvironmentName;solutionName=$SolutionName;tenantId=([guid]$TenantId).ToString();subscriptionId=([guid]$SubscriptionId).ToString()}.GetEnumerator()) {
     Assert-MaesterCleanupEqual (Get-MaesterCleanupField $binding $anchor.Key) $anchor.Value "selected $($anchor.Key) binding" -CaseSensitive
   }
-  if ($InfrastructureOwnershipId -ne [guid]::Empty) {
-    Assert-MaesterCleanupEqual (Get-MaesterCleanupField $binding 'infrastructureOwnershipId') $InfrastructureOwnershipId.ToString() 'selected generation binding' -CaseSensitive
-  }
   # Opening the canonical core rejects duplicates, unsafe metadata, forged schema,
   # mismatched immutable anchors, oversized files and races with lifecycle writers.
   $session=Open-MaesterOwnershipJournal -ProjectRoot $root -Binding $binding -RequireExisting
@@ -1067,4 +896,4 @@ function Test-MaesterCleanupAzureAbsent {
   return $true
 }
 
-Export-ModuleMember -Function Get-MaesterExternalRecoveryReview,Get-MaesterOwnedCleanupScopes,Resolve-MaesterCleanupBinding,Test-MaesterCleanupAzureAbsent,Test-MaesterOwnedCleanupPreDown,Invoke-MaesterOwnedCleanupPostDown,Get-MaesterOwnedCleanupPlan,Invoke-MaesterStandardPreDownCleanup,Invoke-MaesterAzureDevOpsPreDownCleanup
+Export-ModuleMember -Function Get-MaesterOwnedCleanupScopes,Resolve-MaesterCleanupBinding,Test-MaesterCleanupAzureAbsent,Test-MaesterOwnedCleanupPreDown,Invoke-MaesterOwnedCleanupPostDown,Get-MaesterOwnedCleanupPlan,Invoke-MaesterStandardPreDownCleanup,Invoke-MaesterAzureDevOpsPreDownCleanup

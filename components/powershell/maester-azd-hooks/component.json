@@ -2,15 +2,11 @@
   "$schema": "../../../schemas/component-manifest.schema.json",
   "manifestVersion": "1.1",
   "id": "maester-azd-hooks",
-  "version": "4.6.0",
+  "version": "3.2.0",
   "description": "Shared azd hooks, target-context helpers, and optional Microsoft Graph permission setup for Maester templates.",
   "status": "pilot",
   "changelog": "components/powershell/maester-azd-hooks/CHANGELOG.md",
   "files": [
-    {
-      "source": "components/powershell/maester-azd-hooks/Maester-Function22.json",
-      "target": "scripts/vendor/Azd.MaesterHooks/Maester-Function22.json"
-    },
     {
       "source": "components/powershell/maester-azd-hooks/Get-ManagedIdentityPrincipal.ps1",
       "target": "scripts/vendor/Azd.MaesterHooks/Get-ManagedIdentityPrincipal.ps1"
