@@ -272,10 +272,11 @@ is a blocker to report, not permission to create credentials or expand grants.
 
 ### Readiness diagnostics
 
-The always-run discovery report retains `portfolio-update-readiness.json` and
-`portfolio-update-readiness.md`, including when candidate selection fails. It is
-a read-only projection of the existing status records, final candidate list, and
-optional selector observations in `portfolio-update-selection.json`. It never
+When the status audit produces a report, the discovery job writes readiness
+to its Actions summary and retains `portfolio-update-readiness.json` in the
+artifact, including when candidate selection fails. The report draws on the
+existing status records, final candidate list, and optional selector
+observations in `portfolio-update-selection.json`. It never
 changes eligibility, retries publication, or searches for a replacement version.
 Selection failure still fails the job; a missing plan or incomplete evidence is
 unknown, not a successful empty plan. A completed selector receipt must match the

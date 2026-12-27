@@ -40,9 +40,13 @@ for an unpublished candidate. Release each solution on its own schedule.
 
 ## Review and verification
 
-Keep shared maintainer guidance in Reference. In each consumer, document the
-local validation command and the rules specific to that solution. The
-maintenance skill covers the common pre-merge workflow.
+Keep the common maintainer workflow in the [`azd-maintain` skill](../skills/azd-maintain/SKILL.md).
+Contributors with the skill installed can invoke it from any portfolio
+checkout. Other contributors can follow the linked source.
+
+In each consumer, keep the local validation command and the deployment guidance
+operators need after `azd init`. Keep solution-specific authority, consent,
+and cleanup rules with that solution.
 
 Use the PR and its check results for routine source review. Record a separate
 artifact when a later step consumes it or an operator needs it to verify a

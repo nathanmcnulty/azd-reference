@@ -83,7 +83,8 @@ Describe 'Portfolio workflow readiness reporting' {
     }
     It 'runs reporting and artifact upload after candidate failure without swallowing that failure' {
         $reportBlock | Should -Match '(?m)^        if: always\(\)$'
-        $source | Should -Match '(?s)- name: Upload portfolio report\s+if: always\(\).*?portfolio-update-selection.json.*?portfolio-update-readiness.json.*?portfolio-update-readiness.md'
+        $source | Should -Match '(?s)- name: Upload portfolio report\s+if: always\(\).*?portfolio-update-selection.json.*?portfolio-update-readiness.json'
+        $source | Should -Not -Match 'portfolio-update-readiness\.md'
         $candidateBlock = [regex]::Match($source, '(?s)- name: Audit and select explicitly approved updates.*?(?=\r?\n      - name:)').Value
         $candidateBlock | Should -Match '-DiagnosticsPath ./portfolio-update-selection.json'
         $candidateBlock | Should -Not -Match 'continue-on-error|catch|finally'
@@ -107,7 +108,7 @@ Describe 'Portfolio workflow readiness reporting' {
         $report.candidateCount | Should -BeNullOrEmpty
         Get-Content $env:GITHUB_STEP_SUMMARY -Raw | Should -Match 'component/example-component/v1.2.3'
         Get-Content $env:GITHUB_STEP_SUMMARY -Raw | Should -Match 'Original selection failure'
-        Test-Path ./portfolio-update-readiness.md | Should -BeTrue
+        Test-Path ./portfolio-update-readiness.md | Should -BeFalse
         Test-Path ./portfolio-update-plan.json | Should -BeFalse
     }
 }

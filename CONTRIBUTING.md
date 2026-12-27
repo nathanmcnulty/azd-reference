@@ -36,6 +36,9 @@ run the synchronization tooling.
 
 ## Issues and pull requests
 
+Use the shared [`azd-maintain` skill](skills/azd-maintain/SKILL.md) for the
+portfolio maintenance workflow.
+
 Use GitHub Issues in the owning repository. Search for an existing issue before
 opening one. Describe the outcome, any blocker, and relevant dependencies in a
 few lines. Link the issue from the pull request.
