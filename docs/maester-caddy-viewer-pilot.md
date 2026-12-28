@@ -10,6 +10,11 @@ has a separate authorization and publication contract.
 
 ## Choosing a worker
 
+For Container Apps Job with Maester 3.0.0, pin viewer 2.0.0. Both the
+pointer and manifest require schema 2.0 and `maester-viewer-content-v3`.
+Use a separate report location for a schema change. Verify a newly generated
+report before switching the reader. Keep schema 1.0 reports with their reader.
+
 For Azure Automation with Maester 3.0.0, pin viewer 1.0.0. It retains schema
 1.0 pointers and manifests. The worker accepts only the pinned 3.0.0 package
 and compressed template. Build both targets from the same synchronized context

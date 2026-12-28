@@ -1,5 +1,5 @@
 {
-  "componentVersion": "1.0.0",
+  "componentVersion": "2.0.0",
   "prototypeLedgerSha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b",
   "derivedFile": {
     "path": "scripts/Maester.ViewerContent.psm1",
@@ -19,5 +19,12 @@
     "packageSha256": "56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10",
     "templateSha256": "7adac152b617dede727dd268d45a887f13aaa21e410911febe2f09c109b05f22",
     "projectedModuleSha256Base64": "oymjqI9GGIYcQpJD/QpkxfMMoFkWbqK80csENb23TCk="
+  },
+  "projectionEvidence": {
+    "path": "scripts/Maester.ViewerProjection.psm1",
+    "schemaVersion": "2.0",
+    "contentPolicy": "maester-viewer-content-v3",
+    "upstreamComponentSha256": "3a3bb89699a378cdc6061062ae36b2f5fff89a58553bb94f4d58d533fa244011",
+    "sha256": "9ec2be259c578aeb27fe8f65d4460850a2fa6c46aa907b15df749ad073dfc418"
   }
 }
