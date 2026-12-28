@@ -132,6 +132,9 @@ jobs:
               throw "Contract tests did not complete successfully. Result=$($result.Result), passed=$($result.PassedCount), inconclusive=$($result.InconclusiveCount), not run=$($result.NotRunCount), skipped=$($result.SkippedCount)."
           }
 
+      - name: Reproduce historical Maester host locks
+        run: ./tests/Test-MaesterHookHistory.ps1
+
       - name: Test and reproduce the catalog validator package
         working-directory: ./.github/actions/catalog-validator
         run: |
