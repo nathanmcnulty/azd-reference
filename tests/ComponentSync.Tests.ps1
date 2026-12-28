@@ -154,7 +154,7 @@ Describe 'Component synchronization' {
         $lock.components.Count | Should -Be 1
         $component = $lock.components[0]
         $component.id | Should -BeExactly 'maester-caddy-viewer'
-        $component.version | Should -BeExactly '0.2.2'
+        $component.version | Should -BeExactly '1.0.0'
         $component.sourceRevision | Should -BeExactly $initialRevision
         $component.files.Count | Should -Be 14
 
@@ -174,8 +174,8 @@ Describe 'Component synchronization' {
         $policyLedger.prototypeLedgerSha256 | Should -BeExactly $prototypeHash
         $derived = $policyLedger.derivedFile
         $derived.path | Should -BeExactly 'scripts/Maester.ViewerContent.psm1'
-        $policyLedger.maester230.packageVersion | Should -BeExactly '2.3.0'
-        $policyLedger.maester230.packageSha256 | Should -BeExactly '95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0'
+        $policyLedger.maester300.packageVersion | Should -BeExactly '3.0.0'
+        $policyLedger.maester300.packageSha256 | Should -BeExactly '56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10'
 
         $policyTarget = $targetPrefix + 'content-policy-sources.json'
         $policyRecord = @($component.files | Where-Object target -CEQ $policyTarget)
@@ -198,17 +198,20 @@ Describe 'Component synchronization' {
         }
 
         $contentSource = Get-Content -LiteralPath (Join-Path $vendorRoot $derived.path) -Raw
-        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester230.templateSha256.ToUpperInvariant()))
-        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester230.projectedModuleSha256Base64))
+        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester300.templateSha256.ToUpperInvariant()))
+        $contentSource | Should -Match ([regex]::Escape($policyLedger.maester300.projectedModuleSha256Base64))
 
         $dockerfile = Join-Path $vendorRoot 'viewer/Dockerfile'
         $policyLedger.buildRecipe.path | Should -BeExactly 'viewer/Dockerfile'
         $recipe = Get-Content -LiteralPath $dockerfile -Raw
-        $recipe | Should -Match '(?m)^ARG MAESTER_VERSION=2\.2\.0$'
-        $packagePin = [regex]::Escape($policyLedger.maester230.packageSha256)
-        $templatePin = [regex]::Escape($policyLedger.maester230.templateSha256)
-        $recipe.Replace('\', '') | Should -Match "2\.3\.0\)\s*package_sha=$packagePin;\s*template_sha=$templatePin\s*;;"
-        $recipe | Should -Match "Unsupported Maester viewer template version\.' >&2; exit 1"
+        $recipe | Should -Match '(?m)^ARG MAESTER_VERSION=3\.0\.0$'
+        $packagePin = [regex]::Escape($policyLedger.maester300.packageSha256)
+        $templatePin = [regex]::Escape($policyLedger.maester300.templateSha256)
+        $recipe | Should -Match '(?m)^    test "\$\{MAESTER_VERSION\}" = 3\.0\.0;'
+        $recipe | Should -Match "(?m)^    package_sha=$packagePin;"
+        $recipe | Should -Match "(?m)^    template_sha=$templatePin;"
+        $projection = Get-Content -LiteralPath (Join-Path $vendorRoot 'scripts/Maester.ViewerProjection.psm1') -Raw
+        $projection | Should -Match "schemaVersion -cne '1\.0'"
         $copySources = @(
             foreach ($line in Get-Content -LiteralPath $dockerfile) {
                 if ($line -cmatch '^COPY (?<paths>[^-].*) \S+$') {

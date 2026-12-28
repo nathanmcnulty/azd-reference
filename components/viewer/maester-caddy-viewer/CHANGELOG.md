@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.0
+
+- Capture the Azure Automation pilot from azd-maester-azureautomation at aaefce137eee8197b6701525d3e98da2e0b43214. Keep its schema 1.0 projection and require the Maester 3.0.0 package and compressed report template.
+- Existing Automation pilots with these overrides can synchronize this revision without changing executable files. Older Maester 2.x deployments should stay pinned until their producer and worker can be migrated together. Build and verify a separate worker against new reports before switching readers. Retain the previous image and reports for rollback.
+
 ## 0.2.2
 
 - Allow existing 0.2.1 pilot consumers to synchronize the reviewed worker recipe and content-policy ledger with their existing component lock intact. The worker recipe and supported Maester pairings retain the bytes verified in #204.
