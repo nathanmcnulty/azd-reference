@@ -18,6 +18,38 @@ prepare a new semantic patch version, and publish a new tag.
 
 ## Maintainer preflight
 
+Use the existing portfolio registry and local consumer checkouts to review
+release inputs before selecting tags:
+
+```powershell
+./tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot .. -ComponentReleaseReadiness -AsJson
+./tooling/Get-AzdPortfolioStatus.ps1 -PortfolioRoot .. -ComponentReleaseReadiness -CheckGitHub -AsJson
+```
+
+The offline view uses local tags and the cached `origin/main`. A missing local
+object says nothing about public reachability. `-CheckGitHub` reads Reference's
+live tag objects and main ancestry with `gh` and uses local objects for manifest
+and payload checks. Refresh the checkout separately if evidence is stale or
+missing. The report itself does not fetch Git objects or modify refs.
+
+The report lists installed and desired versions independently, including
+installed-only entries, and identifies missing or malformed locks and
+unavailable checkouts. It distinguishes lightweight, unsigned and
+unverified tags, shows source ancestry and pin differences, and compares
+locked digests with available pinned blobs. Different locks for the same
+component version conflict when they assign different digests to the same
+source path in the same repository. Different commit SHAs and disjoint
+file subsets alone do not establish a conflict. Use
+`Test-AzdComponentDrift.ps1` to verify installed filesystem targets.
+
+`unknown` means source evidence is unavailable. `sourceOnly` means a source
+is identifiable and release findings remain. `tagAndSourceVerified` means the
+exact tag signature, manifest, main ancestry and included pins passed the
+readiness checks. `-FailOnFindings` also fails for missing or invalid consumer
+inputs. Every report says `acceptance: notChecked`. Use the existing
+`Test-AzdReleaseIntegrity.ps1 -AcceptComponentRelease` gate with the actual
+bundle to establish release acceptance.
+
 Start from a clean checkout of the reviewed merge on the default branch. Replace
 the example values before running any command:
 
