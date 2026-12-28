@@ -2,7 +2,7 @@
   "$schema": "../../../schemas/component-manifest.schema.json",
   "manifestVersion": "1.1",
   "id": "maester-caddy-viewer",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Source-only pilot for private Maester report projection and a fixed Caddy viewer.",
   "status": "pilot",
   "changelog": "components/viewer/maester-caddy-viewer/CHANGELOG.md",

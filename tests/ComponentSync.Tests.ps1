@@ -154,7 +154,7 @@ Describe 'Component synchronization' {
         $lock.components.Count | Should -Be 1
         $component = $lock.components[0]
         $component.id | Should -BeExactly 'maester-caddy-viewer'
-        $component.version | Should -BeExactly '1.0.0'
+        $component.version | Should -BeExactly '2.0.0'
         $component.sourceRevision | Should -BeExactly $initialRevision
         $component.files.Count | Should -Be 14
 
@@ -192,6 +192,10 @@ Describe 'Component synchronization' {
                     $expectedHash = $derivedInput.sha256
                 }
             }
+            if ($file.path -ceq $policyLedger.projectionEvidence.path) {
+                $policyLedger.projectionEvidence.upstreamComponentSha256 | Should -BeExactly $file.sha256
+                $expectedHash = $policyLedger.projectionEvidence.sha256
+            }
             $record[0].sha256 | Should -BeExactly $expectedHash
             (Get-FileHash -LiteralPath (Join-Path $consumer $target)).Hash.ToLowerInvariant() |
                 Should -BeExactly $expectedHash
@@ -211,7 +215,11 @@ Describe 'Component synchronization' {
         $recipe | Should -Match "(?m)^    package_sha=$packagePin;"
         $recipe | Should -Match "(?m)^    template_sha=$templatePin;"
         $projection = Get-Content -LiteralPath (Join-Path $vendorRoot 'scripts/Maester.ViewerProjection.psm1') -Raw
-        $projection | Should -Match "schemaVersion -cne '1\.0'"
+        $policyLedger.projectionEvidence.path | Should -BeExactly 'scripts/Maester.ViewerProjection.psm1'
+        $policyLedger.projectionEvidence.schemaVersion | Should -BeExactly '2.0'
+        $policyLedger.projectionEvidence.contentPolicy | Should -BeExactly 'maester-viewer-content-v3'
+        $projection | Should -Match "schemaVersion -cne '2\.0'"
+        $projection | Should -Match "contentPolicy -cne 'maester-viewer-content-v3'"
         $copySources = @(
             foreach ($line in Get-Content -LiteralPath $dockerfile) {
                 if ($line -cmatch '^COPY (?<paths>[^-].*) \S+$') {

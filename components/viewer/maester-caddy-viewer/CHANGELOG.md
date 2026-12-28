@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0
+
+- Capture the Container Apps Job projection from azd-maester-containerappjob at 97143069f54518086e09179f616aaaae3bb2fa4c. Pointers and manifests require schema 2.0 and maester-viewer-content-v3.
+- Existing Container Apps Job pilots already using this projection can synchronize the ledger and lock with only the local stream variable rename described below. Keep Automation on 1.0.0. For a schema migration, stage a separate report location, generate fresh reports with the matching writer and verify the reader before switching. Keep the old reader and location together for rollback.
+
 ## 1.0.0
 
 - Capture the Azure Automation pilot from azd-maester-azureautomation at aaefce137eee8197b6701525d3e98da2e0b43214. Keep its schema 1.0 projection and require the Maester 3.0.0 package and compressed report template.
