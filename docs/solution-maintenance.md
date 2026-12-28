@@ -168,7 +168,8 @@ python3 -B tooling/solution/prepare_update_notice.py validate \
 
 `prepare` creates `azd-solution-update.json` and refuses to overwrite an
 existing file. `validate` checks that the staged bytes match the notice
-generated from the reviewed tag and local stable tag set. Prereleases skip
+generated from the reviewed tag and local stable tag set. The notice uses LF
+line endings on all platforms. Prereleases skip
 notice generation. An existing notice on the prerelease path is an error
 because it could be attached to the wrong release.
 

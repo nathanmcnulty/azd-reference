@@ -120,8 +120,9 @@ def generate(objects, tags, tag, tag_object, commit, env):
         (view / "packed-refs").write_bytes("".join(
             f"{oid} refs/tags/{name}\n" for name, oid in sorted(tags.items())
         ).encode())
-        return run((sys.executable, "-I", "-B", "-X", "utf8", str(GENERATOR), "--from-tag", tag, commit, tag_object),
-                   view, env)
+        output = run((sys.executable, "-I", "-B", "-X", "utf8", str(GENERATOR),
+                      "--from-tag", tag, commit, tag_object), view, env)
+        return output.replace(b"\r\n", b"\n")
 
 
 def stage(asset, data):

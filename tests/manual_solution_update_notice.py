@@ -103,7 +103,10 @@ class ManualSolutionUpdateNotice(unittest.TestCase):
                 self.assertEqual(self.git("rev-parse", "HEAD"), head)
                 self.assertEqual(self.git("status", "--porcelain"), status)
                 self.assertFalse(marker.exists())
-                notice = json.loads(self.asset.read_bytes())
+                staged = self.asset.read_bytes()
+                self.assertTrue(staged.endswith(b"\n"))
+                self.assertNotIn(b"\r", staged)
+                notice = json.loads(staged)
                 self.assertEqual(notice, {"schemaVersion": 1, "version": "0.2.0", "transitions": [{
                     "from": "0.1.0", "breaking": False, "permissionsChanged": True,
                     "configurationChanged": True, "notes": "Review the fixture migration.",
