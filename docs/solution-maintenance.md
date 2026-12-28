@@ -137,3 +137,44 @@ the same release notice generator with its own deployment ZIP, attestation
 workflow and handling for its historical v1 template. Those release and
 migration steps belong with PIM. The GUI can preview and apply a verified
 transition for the two CLI pilots. Other consumers can use the local helper.
+
+## Stage a manual solution update notice
+
+Use the Reference command for Maester Azure Automation, Azure DevOps,
+Container Apps Job, and Function App, plus Santa, Entra IGA, and MyWorkID.
+Run it with Python 3.9 or later and Git from the Reference checkout.
+
+Select a stable annotated tag from the consumer's existing release process.
+Use the full tag **object ID** recorded during release review, along with a
+complete local clone of the canonical repository with its stable release tags
+and history. The selected tag must declare the matching template and version
+in `azure.yaml`, and its annotation must contain release notes and a single
+`Azd-Impact` trailer. The generator compares the immediately previous stable
+tag and checks its ancestry. Keep the local tag set complete so that comparison
+uses the intended predecessor.
+
+Use a separate, existing staging directory for this release. For example,
+with `reviewed_tag_object` set to the independently reviewed ID:
+
+```bash
+python3 -B tooling/solution/prepare_update_notice.py prepare \
+  --consumer azd-santa --source ../azd-santa --tag v0.2.0 \
+  --tag-object "$reviewed_tag_object" --staging-dir ../santa-v0.2.0-staging
+
+python3 -B tooling/solution/prepare_update_notice.py validate \
+  --consumer azd-santa --source ../azd-santa --tag v0.2.0 \
+  --tag-object "$reviewed_tag_object" --staging-dir ../santa-v0.2.0-staging
+```
+
+`prepare` creates `azd-solution-update.json` and refuses to overwrite an
+existing file. `validate` checks that the staged bytes match the notice
+generated from the reviewed tag and local stable tag set. Prereleases skip
+notice generation. An existing notice on the prerelease path is an error
+because it could be attached to the wrong release.
+
+The source clone's tagged generator must match the canonical Reference copy
+apart from LF or CRLF line endings.
+The command runs the Reference copy against a temporary view of Git objects,
+so local checkout changes and scripts cannot participate. The command works
+offline and leaves the source clone and its tags intact. The staged file is
+local output for review under the consumer's existing publishing process.
