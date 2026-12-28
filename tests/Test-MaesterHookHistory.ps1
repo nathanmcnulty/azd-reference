@@ -14,6 +14,11 @@ $contracts = @(
         Digest = '46c12bc5d10e9df4528f24cdf523c2d544672015274e216eb0144cc3951df230'
     }
     @{
+        Version = '3.2.0'
+        Revision = '7165cf937b625eefc4a48a9091baf56c8b820dae'
+        Digest = '0508b22802dbd68c82ba03eaae236562ee3233223f61d22ddab28adc1e2474d2'
+    }
+    @{
         Version = '4.6.0'
         Revision = '3d460b06a603b198772b55ee8626d4409c8efbec'
         Digest = '19da325eeaa1f82f3cf754b9d4bbd6f284ab873e676595d1a871df03f76b6512'

@@ -104,6 +104,7 @@ locks. It never runs the synchronized hooks.
 | --- | --- | --- | --- |
 | Azure Automation | `e4bd215a102e4b3b17653a5186e9b9deaa4ee068` | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` |
 | Function App | `c2d20692c784cd51159c181862fe8f7396383a1d` | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` |
+| Container Apps Job | `c76303c177a3cbdc9616ce7777cc416803cc1ac4` | 3.2.0 | `7165cf937b625eefc4a48a9091baf56c8b820dae` |
 | Azure DevOps | `072aed3a42699b3f4331a8db2b668d51642c7f1a` | 4.6.0 | `3d460b06a603b198772b55ee8626d4409c8efbec` |
 
 Each fixture digest covers the corresponding `maester-azd-hooks` lock entries.
