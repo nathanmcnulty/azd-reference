@@ -92,3 +92,27 @@ provider resource remains, preserve its exact identifier and remove only the
 disposable resource that belongs to the test. Re-run the read-only absence
 checks after cleanup rather than treating a local environment removal as proof
 that the cloud resource was deleted.
+
+## Reproduce the standalone hook versions
+
+Run `./tests/Test-MaesterHookHistory.ps1` from a full Reference clone. It
+synchronizes each historical revision to an empty temporary directory, checks
+drift and compares the exact file bytes and target mappings with the host
+locks. It never runs the synchronized hooks.
+
+| Host | Host revision | Hooks | Reference revision |
+| --- | --- | --- | --- |
+| Azure Automation | `e4bd215a102e4b3b17653a5186e9b9deaa4ee068` | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` |
+| Function App | `c2d20692c784cd51159c181862fe8f7396383a1d` | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` |
+| Container Apps Job | `c76303c177a3cbdc9616ce7777cc416803cc1ac4` | 3.2.0 | `7165cf937b625eefc4a48a9091baf56c8b820dae` |
+| Azure DevOps | `072aed3a42699b3f4331a8db2b668d51642c7f1a` | 4.6.0 | `3d460b06a603b198772b55ee8626d4409c8efbec` |
+
+Each fixture digest covers the corresponding `maester-azd-hooks` lock entries.
+Join source path, target path and lowercase SHA-256 with tabs, end every row
+with LF, sort rows ordinally and hash the concatenated UTF-8 bytes without a
+BOM. Preserve these historical fixtures when adding another host version.
+
+The older maintenance lines preserve host-specific permission and cleanup
+contracts. Keep the current default component intact when merging their
+history. Upgrades require independent host review. Reproducing a lock does
+not authorize a deployment or establish [release acceptance](component-releases.md).
