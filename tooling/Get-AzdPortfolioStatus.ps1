@@ -9,6 +9,10 @@ param(
 
     [switch] $SolutionHelpers,
 
+    [switch] $ComponentReleaseReadiness,
+
+    [switch] $CheckGitHub,
+
     [switch] $AsJson,
 
     [switch] $FailOnFindings
@@ -16,6 +20,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (($SolutionHelpers -and $ComponentReleaseReadiness) -or ($CheckGitHub -and -not $ComponentReleaseReadiness)) {
+    throw 'Use -ComponentReleaseReadiness separately from -SolutionHelpers. -CheckGitHub requires -ComponentReleaseReadiness.'
+}
 
 function Resolve-SafeDirectory {
     param(
@@ -216,6 +224,18 @@ foreach ($consumer in @($registry.consumers)) {
     foreach ($component in @($consumer.components)) {
         if ($componentIds.ContainsKey([string] $component.id)) { throw "Consumer '$($consumer.id)' contains duplicate component '$($component.id)'." }
         $componentIds[[string] $component.id] = $true
+    }
+}
+
+if ($ComponentReleaseReadiness) {
+    $priorLazyFetch = $env:GIT_NO_LAZY_FETCH
+    try {
+        $env:GIT_NO_LAZY_FETCH = '1'
+        return & (Join-Path $PSScriptRoot 'Get-AzdComponentReleaseReadiness.ps1') -ReferenceRoot $referenceRoot `
+            -PortfolioRoot $portfolioRootFull -Registry $registry -CheckGitHub:$CheckGitHub -AsJson:$AsJson -FailOnFindings:$FailOnFindings
+    }
+    finally {
+        $env:GIT_NO_LAZY_FETCH = $priorLazyFetch
     }
 }
 
