@@ -8,7 +8,18 @@ Function App remains in the scope of the
 The [SWA Standard viewer](https://github.com/nathanmcnulty/azd-reference/issues/128)
 has a separate authorization and publication contract.
 
-## Source and proposed managed files
+## Choosing a worker
+
+For Azure Automation with Maester 3.0.0, pin viewer 1.0.0. It retains schema
+1.0 pointers and manifests. The worker accepts only the pinned 3.0.0 package
+and compressed template. Build both targets from the same synchronized context
+with the default version. Verify new reports in isolation before changing any
+reader. Keep the previous image and reports together for rollback.
+
+## Original source and Maester 2.x builds
+
+The following instructions apply to the historical 0.2.2 source at
+[Reference b7c8e44](https://github.com/nathanmcnulty/azd-reference/tree/b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2/components/viewer/maester-caddy-viewer).
 
 The starting point is the
 [reviewed Container prototype at 7abdfa96d340aa9f31da82e22f6b3d12415cee82](https://github.com/nathanmcnulty/azd-maester-containerappjob/tree/7abdfa96d340aa9f31da82e22f6b3d12415cee82)
@@ -43,7 +54,7 @@ URL transformation boundary.
 
 The [0.2.0 source pilot](../components/viewer/maester-caddy-viewer/component.json)
 adds a separate projection for the exact 2.3.0 template and preserves the
-original 2.2.0 projection. The [content-policy source ledger](../components/viewer/maester-caddy-viewer/content-policy-sources.json)
+original 2.2.0 projection. The [content-policy source ledger](https://github.com/nathanmcnulty/azd-reference/blob/b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2/components/viewer/maester-caddy-viewer/content-policy-sources.json)
 identifies the derived module and its pinned package, template, and executable
 script inputs. The original prototype ledger remains the record of the
 reviewed 0.1.0 files.

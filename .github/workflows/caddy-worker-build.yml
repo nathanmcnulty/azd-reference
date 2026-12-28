@@ -25,14 +25,14 @@ jobs:
         run: |
           set -euo pipefail
           build=(docker buildx build --platform linux/amd64 --target worker --progress plain --load -f viewer/Dockerfile)
-          maester220_package=8c8a9757771177bd89785262e6b38385cf5e5c19bb799e4399e77f6439ad699c
-          maester220_template=a7b8dae3d5932c3096fa98709aaab9e9c1ebbfb83b5519e524b734ec751e3416
-          maester230_package=95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0
-          maester230_template=274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f
+          maester300_package=56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10
+          maester300_template=7adac152b617dede727dd268d45a887f13aaa21e410911febe2f09c109b05f22
+          old_package=95f720822d04271f5e15f4665bc017111dc72e17b97e5d0525cb4ec2ff5bd0b0
+          old_template=274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f
           template=/opt/maester-viewer/assets/ReportTemplate.html
           scratch=$(mktemp -d)
           cleanup() {
-            docker image rm maester-reference-test:default maester-reference-test:230 maester-reference-test:rejected >/dev/null 2>&1 || true
+            docker image rm maester-reference-test:default maester-reference-test:300 maester-reference-test:rejected >/dev/null 2>&1 || true
             rm -r -- "$scratch"
           }
           trap cleanup EXIT
@@ -48,12 +48,12 @@ jobs:
           }
 
           "${build[@]}" --tag maester-reference-test:default .
-          verify_template maester-reference-test:default "$maester220_template"
-          "${build[@]}" --tag maester-reference-test:230 \
-            --build-arg MAESTER_VERSION=2.3.0 \
-            --build-arg "MAESTER_SHA256=$maester230_package" \
-            --build-arg "MAESTER_TEMPLATE_SHA256=$maester230_template" .
-          verify_template maester-reference-test:230 "$maester230_template"
+          verify_template maester-reference-test:default "$maester300_template"
+          "${build[@]}" --tag maester-reference-test:300 \
+            --build-arg MAESTER_VERSION=3.0.0 \
+            --build-arg "MAESTER_SHA256=$maester300_package" \
+            --build-arg "MAESTER_TEMPLATE_SHA256=$maester300_template" .
+          verify_template maester-reference-test:300 "$maester300_template"
 
           verify_rejected() {
             local message=$1
@@ -73,8 +73,18 @@ jobs:
             printf 'Verified build rejection: %s\n' "$message"
           }
 
-          verify_rejected 'Unsupported Maester viewer template version.' --build-arg MAESTER_VERSION=unsupported
+          # The version guard is a silent shell test. Check the failing step and exit code.
+          for version in unsupported 2.2.0 2.3.0; do
+            if "${build[@]}" --tag maester-reference-test:rejected --build-arg "MAESTER_VERSION=$version" . > "$scratch/version.log" 2>&1; then
+              echo "Unexpectedly accepted $version" >&2
+              exit 1
+            fi
+            grep -E 'ERROR:.*MAESTER_VERSION.*exit code: 1$' "$scratch/version.log" >/dev/null || {
+              cat "$scratch/version.log"
+              exit 1
+            }
+          done
           verify_rejected 'Maester package hash does not match the selected version.' \
-            --build-arg MAESTER_VERSION=2.3.0 --build-arg "MAESTER_SHA256=$maester220_package"
+            --build-arg MAESTER_VERSION=3.0.0 --build-arg "MAESTER_SHA256=$old_package"
           verify_rejected 'Maester template hash does not match the selected version.' \
-            --build-arg MAESTER_VERSION=2.2.0 --build-arg "MAESTER_TEMPLATE_SHA256=$maester230_template"
+            --build-arg MAESTER_VERSION=3.0.0 --build-arg "MAESTER_TEMPLATE_SHA256=$old_template"
