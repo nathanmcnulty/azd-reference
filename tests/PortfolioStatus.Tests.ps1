@@ -98,6 +98,115 @@ Describe 'Portfolio component status' {
         $registry | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $registryPath -Encoding utf8NoBOM
     }
 
+    It 'reports installed-only locks and desired versions with missing, lightweight and unsigned tags' {
+        git -C $reference update-ref refs/remotes/origin/main $releaseRevision
+        $registry.consumers[0].components[0].desiredVersion = $nextVersion
+        $registry | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $registryPath
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $result.acceptance | Should -BeExactly 'notChecked'
+        $installed = $result.components | Where-Object version -eq $currentVersion
+        $installed.tag.state | Should -BeExactly 'lightweight'
+        $installed.state | Should -BeExactly 'sourceOnly'
+        $installed.installedSources[0].state | Should -BeExactly 'onMain'
+        $installed.installedSources[0].payloadFindings.Count | Should -Be 0
+        $desired = $result.components | Where-Object version -eq $nextVersion
+        $desired.tag.state | Should -BeExactly 'missing'
+        $desired.state | Should -BeExactly 'unknown'
+        git -C $reference tag --force --annotate "component/deployment-validation/v$currentVersion" -m 'Unsigned fixture' | Out-Null
+        ((& $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness).components |
+            Where-Object version -eq $currentVersion).tag.state | Should -BeExactly 'unsigned'
+    }
+
+    It 'checks a single consumer payload and distinguishes local non-main and unavailable pins' {
+        git -C $reference update-ref refs/remotes/origin/main $releaseRevision
+        $lockPath = Join-Path $checkout 'azd-components.lock.json'
+        $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+        $lock.components[0].files[0].sha256 = '0' * 64
+        git -C $reference commit --allow-empty -m 'Local-only fixture source' | Out-Null
+        $lock.components[0].sourceRevision = (git -C $reference rev-parse HEAD).Trim()
+        $lock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $lockPath
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $result.components[0].installedSources[0].state | Should -BeExactly 'offMain'
+        ($result.components[0].installedSources[0].payloadFindings -join ' ') | Should -Match 'sourcePayloadDiffersFromLock:'
+        $lock.components[0].sourceRevision = '1' * 40
+        $lock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $lockPath
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $result.components[0].installedSources[0].state | Should -BeExactly 'unavailableLocally'
+        $result.components[0].installedSources[0].payloadFindings | Should -Contain 'sourcePayloadNotChecked'
+    }
+
+    It 'retains desired versions and fails findings when available locks cannot be trusted' {
+        $other = $registry.consumers[0] | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $other.id = 'consumer-two'
+        $other.checkoutDirectory = 'missing'
+        $registry.consumers += $other
+        $registry | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $registryPath
+        Set-Content -LiteralPath (Join-Path $checkout 'azd-components.lock.json') -Value '{}'
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $result.unavailableConsumers.reason | Should -Contain 'checkoutUnavailable'
+        $result.unavailableConsumers.reason | Should -Contain 'invalidLock'
+        $result.components[0].desiredBy.Count | Should -Be 2
+        { & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness -FailOnFindings } |
+            Should -Throw '*unresolved findings*'
+    }
+
+    It 'reports conflicting hashes for the same version and source path across consumers' {
+        $other = $registry.consumers[0] | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $other.id = 'consumer-two'
+        $other.checkoutDirectory = 'consumer-two'
+        $registry.consumers += $other
+        $registry | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $registryPath
+        $otherPath = Join-Path $portfolioRoot 'consumer-two'
+        git clone --quiet $checkout $otherPath
+        git -C $otherPath remote set-url origin $other.repository
+        $lockPath = Join-Path $otherPath 'azd-components.lock.json'
+        $lock = Get-Content -LiteralPath $lockPath -Raw | ConvertFrom-Json
+        $lock.components[0].files[0].sha256 = '0' * 64
+        $lock | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $lockPath
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $result.components[0].conflictingSourcePaths | Should -Contain $lock.components[0].files[0].source
+        $result.components[0].findings | Should -Contain 'conflictingLockedPayloads'
+    }
+
+    It 'reports verified tag and source evidence without accepting a release' {
+        $name = "component/deployment-validation/v$currentVersion"
+        git -C $reference tag --force --annotate $name -m 'Fixture tag' | Out-Null
+        $object = (git -C $reference rev-parse "refs/tags/$name").Trim()
+        $global:ReadinessResponses = @{
+            'repos/nathanmcnulty/azd-reference/git/ref/heads/main' = @{ object = @{ sha = $releaseRevision } }
+            "repos/nathanmcnulty/azd-reference/git/ref/tags/$name" = @{
+                ref = "refs/tags/$name"; object = @{ type = 'tag'; sha = $object }
+            }
+            "repos/nathanmcnulty/azd-reference/git/tags/$object" = @{
+                sha = $object; tag = $name; object = @{ type = 'commit'; sha = $releaseRevision }
+                verification = @{ verified = $true; reason = 'valid' }
+            }
+        }
+        function global:gh {
+            param([Parameter(ValueFromRemainingArguments)][string[]] $Arguments)
+            if ($Arguments[0] -cne 'api' -or $Arguments[2] -cne 'GET' -or
+                -not $global:ReadinessResponses.ContainsKey($Arguments[-1])) {
+                throw 'Unexpected GitHub request in the offline readiness fixture.'
+            }
+            $global:LASTEXITCODE = 0
+            'HTTP/2 200'
+            ''
+            $global:ReadinessResponses[$Arguments[-1]] | ConvertTo-Json -Depth 8
+        }
+        try {
+            $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness -CheckGitHub
+            $result.acceptance | Should -BeExactly 'notChecked'
+            $result.components[0].state | Should -BeExactly 'tagAndSourceVerified'
+            $global:ReadinessResponses["repos/nathanmcnulty/azd-reference/git/tags/$object"].verification.verified = 'true'
+            $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness -CheckGitHub
+            $result.components[0].state | Should -BeExactly 'sourceOnly'
+        }
+        finally {
+            Remove-Item Function:\gh -ErrorAction SilentlyContinue
+            Remove-Variable ReadinessResponses -Scope Global
+        }
+    }
+
     It 'reports a current consumer without changing its checkout' {
         $before = @(& git -C $checkout status --porcelain)
         $result = @(& $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath)
