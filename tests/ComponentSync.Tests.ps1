@@ -68,8 +68,13 @@ Describe 'Component synchronization' {
         & $sync -Component notification-contracts -TargetPath $consumer | Out-Null
         $lock = Get-Content -LiteralPath (Join-Path $consumer 'azd-components.lock.json') -Raw | ConvertFrom-Json
         $lock.components[0].id | Should -Be 'notification-contracts'
-        $lock.components[0].version | Should -Be '1.0.0'
+        $lock.components[0].version | Should -Be '1.0.1'
         $lock.components[0].files.Count | Should -Be 2
+        foreach ($schema in 'notification-envelope', 'notification-delivery-result') {
+            $source = Join-Path $reference "schemas/$schema.schema.json"
+            $installed = Join-Path $consumer "contracts/notifications/$schema.schema.json"
+            (Get-FileHash -LiteralPath $installed).Hash | Should -BeExactly (Get-FileHash -LiteralPath $source).Hash
+        }
         { & $drift -TargetPath $consumer } | Should -Not -Throw
     }
 
