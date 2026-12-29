@@ -15,7 +15,7 @@
       "components": [
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.1"
         },
         {
           "id": "notification-contracts",
@@ -40,7 +40,7 @@
       "components": [
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.1"
         },
         {
           "id": "graph-delegated-authentication",
@@ -69,7 +69,7 @@
         },
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.1"
         },
         {
           "id": "flex-scheduled-poller-host",
@@ -101,7 +101,7 @@
       "components": [
         {
           "id": "deployment-validation",
-          "desiredVersion": "2.0.0"
+          "desiredVersion": "2.0.1"
         },
         {
           "id": "notification-contracts",
@@ -151,7 +151,7 @@
       "components": [
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.1"
         }
       ],
       "validation": {
@@ -276,7 +276,7 @@
         },
         {
           "id": "deployment-validation",
-          "desiredVersion": "1.1.1"
+          "desiredVersion": "2.0.1"
         }
       ],
       "validation": {
