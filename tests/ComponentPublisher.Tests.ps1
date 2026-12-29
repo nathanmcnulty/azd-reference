@@ -50,3 +50,33 @@ exit 2
         }
     }
 }
+
+Describe 'Publisher governance under pwsh -File' -Skip:(-not $IsLinux) {
+    It 'retains HTTP evidence when the native process exits nonzero' {
+        $bin = Join-Path $TestDrive 'gh'
+        @'
+#!/bin/sh
+printf 'HTTP/2.0 404 Not Found\n\n{"message":"Branch not protected"}\n'
+exit 1
+'@ | Set-Content -LiteralPath $bin
+        chmod +x $bin
+        $probe = Join-Path $TestDrive 'probe.ps1'
+        @'
+param($ModulePath)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:PATH = $PSScriptRoot
+& {
+    $PSNativeCommandUseErrorActionPreference = $false
+    Import-Module $ModulePath
+    Get-AzdGitHubApiResult -Endpoint 'repos/owner/repo/branches/main/protection' | ConvertTo-Json
+}
+'@ | Set-Content -LiteralPath $probe
+        $modulePath = Join-Path $PSScriptRoot '../tooling/Azd.GitHubGovernance.psm1'
+        $result = pwsh -NoProfile -File $probe $modulePath | ConvertFrom-Json
+        $LASTEXITCODE | Should -Be 0
+        $result.successful | Should -BeFalse
+        $result.statusCode | Should -Be 404
+        $result.data.message | Should -Be 'Branch not protected'
+    }
+}

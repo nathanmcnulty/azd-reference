@@ -4,6 +4,8 @@ function Get-AzdGitHubApiResult {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string] $Endpoint)
 
+    # Preserve HTTP evidence on nonzero exits even when pwsh -File sets a global native error preference.
+    $PSNativeCommandUseErrorActionPreference = $false
     $raw = @(& gh api --method GET --include $Endpoint 2>$null)
     $exitCode = $LASTEXITCODE
     $statusCode = $null
