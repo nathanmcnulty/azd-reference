@@ -15,6 +15,28 @@ $ref = "refs/tags/$tag"
 if (!$IsLinux) { throw 'Use Linux or WSL with OpenSSH and Bash.' }
 if ($env:GH_HOST -and $env:GH_HOST -ne 'github.com') { throw 'Expected github.com.' }
 
+function Invoke-PublisherGh {
+    param([string] $Step, [string[]] $Arguments, [string] $Hint)
+    # Treat failures explicitly, without forwarding API responses or partial JSON.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = @(& gh @Arguments 2>&1)
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $details = $output -join "`n"
+        $reason = switch -Regex ($details) {
+            'unknown (command|flag)|unrecognized option' { $upgrade; break }
+            'rate limit' { 'GitHub API rate limit reached. Retry after the reset.'; break }
+            'HTTP 401|not logged in|gh auth login|bad credentials' { $authHint; break }
+            'HTTP 403' { 'GitHub denied access (HTTP 403). Check the active account and permissions.'; break }
+            'HTTP 404' { 'GitHub resource unavailable (HTTP 404). Check repository and workflow access.'; break }
+            'could not resolve|no such host|error connecting|timeout' { 'Check WSL DNS and network access to api.github.com.'; break }
+            default { $Hint }
+        }
+        throw "$Step failed ($ghVersion, exit $code). $reason"
+    }
+    $output | Where-Object { $_ -is [string] }
+}
+
 function Assert-TagAvailable {
     if (git tag --list $tag) { throw "Local tag exists. Inspect it before continuing: $tag" }
     if (git ls-remote --refs origin $ref) { throw "Published tag is immutable: $tag" }
@@ -22,6 +44,17 @@ function Assert-TagAvailable {
 
 Push-Location (Split-Path $PSScriptRoot)
 try {
+    $upgrade = 'Upgrade gh inside WSL using https://github.com/cli/cli/blob/trunk/docs/install_linux.md'
+    $authHint = 'Check gh auth status --hostname github.com in WSL. If needed, run gh auth login --hostname github.com --web.'
+    $ghVersion = 'GitHub CLI'
+    $ghVersion = (Invoke-PublisherGh 'gh --version' @('--version') $upgrade | Select-Object -First 1)
+    Write-Host "$ghVersion ($((Get-Command gh).Source))"
+    $helpText = Invoke-PublisherGh 'gh attestation verify --help' @('attestation','verify','--help') $upgrade | Out-String
+    foreach ($flag in '--source-ref','--source-digest','--signer-digest','--signer-workflow','--deny-self-hosted-runners','--cert-oidc-issuer','--predicate-type') {
+        if (!$helpText.Contains($flag)) { throw "$ghVersion lacks gh attestation verify $flag. $upgrade" }
+    }
+    $account = Invoke-PublisherGh 'GitHub login (gh api user)' @('api','user','--jq','.login') $authHint
+    if (!$account) { throw $authHint }
     $url = "https://github.com/$repository"
     foreach ($remote in @((git remote get-url origin), (git remote get-url --push --all origin))) {
         if ($remote -isnot [string] -or $remote -cnotin @($url, "$url.git")) { throw 'Expected one canonical HTTPS origin.' }
@@ -40,7 +73,10 @@ try {
         }
     })
     if ($matching.Count -ne 1) { throw 'Expected a single component manifest at the reviewed commit.' }
-    $checks = gh run list -R $repository --workflow validate.yml --commit $Commit --event push --branch main --limit 1 --json headSha,conclusion,url | ConvertFrom-Json
+    $checks = Invoke-PublisherGh 'gh run list (validate.yml)' @(
+        'run','list','-R',$repository,'--workflow','validate.yml','--commit',$Commit,'--event','push',
+        '--branch','main','--limit','1','--json','headSha,conclusion,url'
+    ) 'Check GitHub Actions read access and gh run list --help.' | ConvertFrom-Json
     if (!$checks -or $checks.headSha -cne $Commit -or $checks.conclusion -ne 'success') { throw 'Main validation has not passed.' }
     # The governance helper handles individual API exit codes, including optional endpoints.
     $policy = & {
@@ -48,20 +84,14 @@ try {
         & "$PSScriptRoot/Get-AzdGitHubGovernanceStatus.ps1" -Repository $repository
     }
     if ($policy.repository -cne $repository -or $policy.state -ne 'current') { throw "Check governance findings: $($policy.findings)" }
-    $helpText = gh attestation verify --help | Out-String
-    foreach ($flag in '--source-ref','--source-digest','--signer-digest','--signer-workflow','--deny-self-hosted-runners','--cert-oidc-issuer','--predicate-type') {
-        if (!$helpText.Contains($flag)) { throw "Upgrade gh for $flag support." }
-    }
-
-    $key = git config --path --get user.signingkey
-    if ((git config --get gpg.format) -cne 'ssh' -or ![IO.Path]::IsPathFullyQualified($key) -or !(Test-Path -LiteralPath $key -PathType Leaf)) {
+    $key = git config --default '' --path --get user.signingkey
+    if (!$key -or (git config --default '' --get gpg.format) -cne 'ssh' -or ![IO.Path]::IsPathFullyQualified($key) -or !(Test-Path -LiteralPath $key -PathType Leaf)) {
         throw 'Configure gpg.format ssh and user.signingkey with an absolute private key path.'
     }
     $public = (Get-Content -LiteralPath "$key.pub" -Raw).Trim()
     if ($public -cnotmatch '^ssh-ed25519 ([A-Za-z0-9+/]+=*)( [^\r\n]*)?\z') { throw 'Expected one Ed25519 public key.' }
     $material = "ssh-ed25519 $($Matches[1])"
-    $account = gh api user --jq .login
-    $registered = @(gh api "users/$account/ssh_signing_keys" --paginate --jq '.[].key')
+    $registered = @(Invoke-PublisherGh 'Public SSH signing keys' @('api',"users/$account/ssh_signing_keys",'--paginate','--jq','.[].key') $authHint)
     if (!($registered | Where-Object { ($_ -split ' ',3)[1] -ceq ($material -split ' ')[1] })) { throw "Signing key missing on $account." }
     $identity = git var GIT_COMMITTER_IDENT
     Write-Host "$repository  $tag`n$Commit  $matching`n$($checks.url)`nGitHub $account  $identity"
@@ -85,13 +115,17 @@ try {
     $run = $null
     for ($attempt = 0; $attempt -lt 12 -and !$run; $attempt++) {
         if ($attempt) { Start-Sleep 5 }
-        $run = gh run list -R $repository --workflow release-attestation.yml --branch $tag --commit $Commit --event push --limit 1 --json databaseId,headBranch,headSha,event,url | ConvertFrom-Json
+        $run = Invoke-PublisherGh 'gh run list (release-attestation.yml)' @(
+            'run','list','-R',$repository,'--workflow','release-attestation.yml','--commit',$Commit,'--event','push',
+            '--branch',$tag,'--limit','1','--json','databaseId,headBranch,headSha,event,url'
+        ) 'Check GitHub Actions read access and gh run list --help.' | ConvertFrom-Json
     }
     if (!$run -or $run.headSha -cne $Commit -or $run.headBranch -cne $tag -or $run.event -ne 'push') { throw 'Missing exact attestation run.' }
     Write-Host $run.url
-    gh run watch $run.databaseId -R $repository --exit-status
+    try { gh run watch $run.databaseId -R $repository --exit-status }
+    catch { throw "Attestation watch failed. Check $($run.url) before resuming. Do not republish." }
     $name = 'azd-reference-' + $tag.Replace('/','-')
     $dir = [IO.Directory]::CreateTempSubdirectory('azd-bundle-').FullName
-    gh run download $run.databaseId -R $repository --name $name --dir $dir
+    Invoke-PublisherGh 'Attestation bundle download' @('run','download',$run.databaseId,'-R',$repository,'--name',$name,'--dir',$dir) "Check $($run.url). Do not republish."
     & "$PSScriptRoot/Test-AzdReleaseIntegrity.ps1" -AcceptComponentRelease -ExpectedRepository $repository -ExpectedTag $tag -ExpectedCommit $Commit -BundlePath "$dir/$name.tar.gz"
 } finally { Pop-Location }
