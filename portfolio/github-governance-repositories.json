@@ -117,6 +117,24 @@
       "catalogValidation": {"state": "pending"}
     },
     {
+      "id": "azd-gui",
+      "repository": "https://github.com/nathanmcnulty/azd-gui",
+      "visibility": "public",
+      "defaultBranch": "main",
+      "requiredStatusChecks": [
+        "Validate (windows-latest)",
+        "Analyze (actions)",
+        "dependency-review"
+      ],
+      "allowedActionPatterns": [
+        "dtolnay/rust-toolchain@*",
+        "azure/login@*"
+      ],
+      "catalogValidation": {
+        "state": "pending"
+      }
+    },
+    {
       "id": "azd-maester",
       "repository": "https://github.com/nathanmcnulty/azd-maester",
       "visibility": "public",

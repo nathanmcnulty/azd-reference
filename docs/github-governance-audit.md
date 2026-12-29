@@ -45,12 +45,18 @@ Create a private personal-account App named `azd-governance-audit` with:
     other repository governance settings.
   - `Contents: read` — required to inspect repository trees and workflow files.
   - `Metadata: read` — GitHub requires this and grants it automatically.
-- Use **Only select repositories** when installing. The owner approved access
-  to the current 25 `azd-*` repositories, including the private tools
-  `azd-gui`, `azd-website`, and `azd-work-in-progress`. This is an explicit
-  selected list, not GitHub's **All repositories** option or automatic access
-  to future repositories. The audit token remains limited to the current 22
-  registered repositories, including private `azd-entra-iga`.
+- Use **Only select repositories** when installing. The owner's approved
+  installation scope was an explicit list of 25 `azd-*` repositories, including
+  `azd-gui`. It does not include repositories created later by default.
+- The audit token remains limited to the repositories in the checked-out
+  governance registry. Use the registry for the current count and token scope.
+  The broader approved installation list does not establish current installation
+  coverage. The owner must verify that each registered repository is selected
+  on the dedicated read-only App before running the audit.
+- The `azd-gui` registry entry records desired checks and selected Action
+  patterns. GUI validation remains manual-only on the reviewed source.
+  Registration does not enable a trigger, enforce new checks, or confirm App
+  installation.
 
 In `nathanmcnulty/azd-reference`, save:
 
