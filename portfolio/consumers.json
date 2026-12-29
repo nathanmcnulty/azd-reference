@@ -19,7 +19,7 @@
         },
         {
           "id": "notification-contracts",
-          "desiredVersion": "1.0.0"
+          "desiredVersion": "1.0.1"
         }
       ],
       "validation": {
@@ -81,7 +81,7 @@
         },
         {
           "id": "notification-contracts",
-          "desiredVersion": "1.0.0"
+          "desiredVersion": "1.0.1"
         }
       ],
       "validation": {
@@ -105,7 +105,7 @@
         },
         {
           "id": "notification-contracts",
-          "desiredVersion": "1.0.0"
+          "desiredVersion": "1.0.1"
         }
       ],
       "validation": {
