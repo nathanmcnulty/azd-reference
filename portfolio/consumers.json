@@ -65,7 +65,7 @@
       "components": [
         {
           "id": "azure-monitor-scheduled-query-notifications",
-          "desiredVersion": "0.1.0"
+          "desiredVersion": "0.2.0"
         },
         {
           "id": "deployment-validation",
@@ -73,7 +73,7 @@
         },
         {
           "id": "flex-scheduled-poller-host",
-          "desiredVersion": "0.1.0"
+          "desiredVersion": "1.0.0"
         },
         {
           "id": "graph-delegated-authentication",
@@ -126,11 +126,11 @@
       "components": [
         {
           "id": "azure-monitor-scheduled-query-notifications",
-          "desiredVersion": "0.1.0"
+          "desiredVersion": "0.2.0"
         },
         {
           "id": "flex-scheduled-poller-host",
-          "desiredVersion": "0.1.0"
+          "desiredVersion": "1.0.0"
         }
       ],
       "validation": {
@@ -176,7 +176,7 @@
         },
         {
           "id": "maester-report-webapp",
-          "desiredVersion": "0.1.1"
+          "desiredVersion": "0.2.0"
         }
       ],
       "validation": {
@@ -201,7 +201,7 @@
         },
         {
           "id": "maester-report-webapp",
-          "desiredVersion": "0.1.1"
+          "desiredVersion": "0.2.0"
         }
       ],
       "validation": {
@@ -226,7 +226,7 @@
         },
         {
           "id": "maester-report-webapp",
-          "desiredVersion": "0.1.1"
+          "desiredVersion": "0.2.0"
         }
       ],
       "validation": {
@@ -251,7 +251,7 @@
         },
         {
           "id": "maester-report-webapp",
-          "desiredVersion": "0.1.1"
+          "desiredVersion": "0.2.0"
         }
       ],
       "validation": {
