@@ -20,7 +20,7 @@ function Get-AzdGitHubApiResult {
             }
         }
         if ($separator -ge 0 -and $separator + 1 -lt $raw.Count) {
-            try { $data = ($raw[($separator + 1)..($raw.Count - 1)] -join "`n") | ConvertFrom-Json -Depth 100 }
+            try { $data = ($raw[($separator + 1)..($raw.Count - 1)] -join "`n") | ConvertFrom-Json -Depth 100 -NoEnumerate }
             catch { $data = $null }
         }
     }

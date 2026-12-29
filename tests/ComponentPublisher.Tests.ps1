@@ -85,6 +85,9 @@ Describe 'Release tag governance with a non-admin reader' -Skip:(-not $IsLinux) 
     It 'checks only tag ruleset evidence for <Scenario>' -ForEach @(
         @{ Scenario = 'protected'; Expected = 'current' }
         @{ Scenario = 'unavailable'; Expected = 'findings' }
+        @{ Scenario = 'empty'; Expected = 'findings' }
+        @{ Scenario = 'bad-json'; Expected = 'findings' }
+        @{ Scenario = 'denied'; Expected = 'findings' }
         @{ Scenario = 'inactive'; Expected = 'findings' }
         @{ Scenario = 'wrong-case'; Expected = 'findings' }
         @{ Scenario = 'excluded'; Expected = 'findings' }
@@ -98,8 +101,11 @@ echo "$5" >> "$CALLS"
 case "$5" in
   repos/nathanmcnulty/azd-reference/rulesets)
     if [ "$FIXTURE" = unavailable ]; then exit 1; fi
+    if [ "$FIXTURE" = empty ]; then printf 'HTTP/2.0 200 OK\n\n[]\n'; exit 0; fi
+    if [ "$FIXTURE" = bad-json ]; then printf 'HTTP/2.0 200 OK\n\n{\n'; exit 0; fi
     printf 'HTTP/2.0 200 OK\n\n[{"id":123}]\n' ;;
   repos/nathanmcnulty/azd-reference/rulesets/123)
+    if [ "$FIXTURE" = denied ]; then printf 'HTTP/2.0 403 Forbidden\n\n{}\n'; exit 1; fi
     printf 'HTTP/2.0 200 OK\n\n%s\n' "$RULE" ;;
   *) exit 1 ;;
 esac
@@ -129,6 +135,11 @@ esac
             $status.scope | Should -Be 'releaseTags'
             $status.pattern | Should -BeExactly 'refs/tags/component/**/*'
             $status.state | Should -Be $Expected
+            switch ($Scenario) {
+                { $_ -in 'unavailable','bad-json' } { $status.findings | Should -Be 'releaseTagRulesetListUnavailable' }
+                'denied' { $status.findings | Should -Be 'releaseTagRulesetDetailUnavailable' }
+                { $_ -in 'empty','inactive','wrong-case' } { $status.findings | Should -Be 'releaseTagRulesetMissing' }
+            }
             foreach ($endpoint in Get-Content $env:CALLS) {
                 $endpoint | Should -Match '^repos/nathanmcnulty/azd-reference/rulesets(/123)?$'
             }

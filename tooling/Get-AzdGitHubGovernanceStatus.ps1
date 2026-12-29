@@ -209,14 +209,26 @@ function Get-ActiveRuleset {
     param(
         [Parameter(Mandatory)][string] $Repository,
         [Parameter(Mandatory)][ValidateSet('branch', 'tag')][string] $Target,
-        [Parameter(Mandatory)][string] $Include
+        [Parameter(Mandatory)][string] $Include,
+        [ref] $ReadFailure
     )
 
-    $rulesets = @(Invoke-GhJson "repos/$Repository/rulesets")
-    foreach ($summary in $rulesets) {
-        if ($null -eq $summary) { continue }
+    $list = Get-AzdGitHubApiResult -Endpoint "repos/$Repository/rulesets"
+    if (!$list.successful -or $list.data -isnot [array]) {
+        if ($null -ne $ReadFailure) { $ReadFailure.Value = 'releaseTagRulesetListUnavailable' }
+        return $null
+    }
+    foreach ($summary in $list.data) {
+        if ($null -eq $summary -or !$summary.PSObject.Properties['id']) {
+            if ($null -ne $ReadFailure) { $ReadFailure.Value = 'releaseTagRulesetListUnavailable' }
+            continue
+        }
         $detail = Invoke-GhJson "repos/$Repository/rulesets/$($summary.id)"
-        if ($null -eq $detail -or $detail.enforcement -ne 'active' -or $detail.target -ne $Target) {
+        if ($null -eq $detail) {
+            if ($null -ne $ReadFailure) { $ReadFailure.Value = 'releaseTagRulesetDetailUnavailable' }
+            continue
+        }
+        if ($detail.enforcement -ne 'active' -or $detail.target -ne $Target) {
             continue
         }
         if (@($detail.conditions.ref_name.include) -ccontains $Include) { return $detail }
@@ -230,8 +242,12 @@ function Get-ReleaseTagFinding {
     $pattern = if ($expectedReleaseTagPatterns.ContainsKey($Name)) {
         [string] $expectedReleaseTagPatterns[$Name]
     } else { [string] $policy.releaseTags.pattern }
-    $ruleset = Get-ActiveRuleset -Repository $Name -Target tag -Include $pattern
-    if ($null -eq $ruleset) { return 'releaseTagRulesetMissing' }
+    $failure = $null
+    $ruleset = Get-ActiveRuleset -Repository $Name -Target tag -Include $pattern -ReadFailure ([ref] $failure)
+    if ($null -eq $ruleset) {
+        if ($failure) { return $failure }
+        return 'releaseTagRulesetMissing'
+    }
     if ($ReleaseTagValidationOnly -and @($ruleset.conditions.ref_name.exclude).Count -gt 0) {
         'releaseTagExclusionsPresent'
     }
