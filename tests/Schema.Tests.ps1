@@ -124,7 +124,7 @@ Describe 'Portfolio JSON schemas' {
         $consumer[0].validation.entryPoint | Should -Be 'scripts/Test-Repository.ps1'
         @($consumer[0].components | ForEach-Object { "$($_.id)@$($_.desiredVersion)" }) | Should -Be @(
             'deployment-validation@1.1.1',
-            'notification-contracts@1.0.0'
+            'notification-contracts@1.0.1'
         )
     }
 

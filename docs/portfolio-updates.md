@@ -83,7 +83,7 @@ Plan is the default and performs no consumer mutation:
 ```powershell
 ./tooling/Update-AzdPortfolio.ps1 `
   -Component notification-contracts `
-  -Version 1.0.0 `
+  -Version 1.0.1 `
   -PortfolioRoot C:\GitHub
 ```
 
@@ -99,7 +99,7 @@ PowerShell validation entry point:
 ```powershell
 ./tooling/Update-AzdPortfolio.ps1 `
   -Component notification-contracts `
-  -Version 1.0.0 `
+  -Version 1.0.1 `
   -PortfolioRoot C:\GitHub `
   -Operation Prepare `
   -WorktreeRoot C:\GitHub\azd-component-update-worktrees
@@ -129,7 +129,7 @@ path:
 ```powershell
 ./tooling/Publish-AzdPortfolioUpdates.ps1 `
   -Component notification-contracts `
-  -Version 1.0.0 `
+  -Version 1.0.1 `
   -PortfolioRoot C:\GitHub `
   -WorktreeRoot C:\GitHub\azd-component-update-worktrees
 ```
