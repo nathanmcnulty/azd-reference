@@ -80,3 +80,60 @@ $env:PATH = $PSScriptRoot
         $result.data.message | Should -Be 'Branch not protected'
     }
 }
+
+Describe 'Release tag governance with a non-admin reader' -Skip:(-not $IsLinux) {
+    It 'checks only tag ruleset evidence for <Scenario>' -ForEach @(
+        @{ Scenario = 'protected'; Expected = 'current' }
+        @{ Scenario = 'unavailable'; Expected = 'findings' }
+        @{ Scenario = 'inactive'; Expected = 'findings' }
+        @{ Scenario = 'wrong-case'; Expected = 'findings' }
+        @{ Scenario = 'excluded'; Expected = 'findings' }
+        @{ Scenario = 'allow-update'; Expected = 'findings' }
+        @{ Scenario = 'allow-delete'; Expected = 'findings' }
+    ) {
+        $bin = Join-Path $TestDrive 'gh'
+        @'
+#!/bin/sh
+echo "$5" >> "$CALLS"
+case "$5" in
+  repos/nathanmcnulty/azd-reference/rulesets)
+    if [ "$FIXTURE" = unavailable ]; then exit 1; fi
+    printf 'HTTP/2.0 200 OK\n\n[{"id":123}]\n' ;;
+  repos/nathanmcnulty/azd-reference/rulesets/123)
+    printf 'HTTP/2.0 200 OK\n\n%s\n' "$RULE" ;;
+  *) exit 1 ;;
+esac
+'@ | Set-Content -LiteralPath $bin
+        chmod +x $bin
+        $rule = @{
+            enforcement = 'active'
+            target = 'tag'
+            conditions = @{ ref_name = @{ include = @('refs/tags/component/**/*'); exclude = @() } }
+            rules = @(@{ type = 'deletion' }, @{ type = 'update' })
+        }
+        switch ($Scenario) {
+            'inactive' { $rule.enforcement = 'disabled' }
+            'wrong-case' { $rule.conditions.ref_name.include = @('refs/tags/Component/**/*') }
+            'excluded' { $rule.conditions.ref_name.exclude = @('refs/tags/component/example/*') }
+            'allow-update' { $rule.rules = @(@{ type = 'deletion' }) }
+            'allow-delete' { $rule.rules = @(@{ type = 'update' }) }
+        }
+        $saved = @{}
+        foreach ($name in 'PATH','RULE','CALLS','FIXTURE') { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+        try {
+            $env:PATH = $TestDrive
+            $env:RULE = $rule | ConvertTo-Json -Depth 6 -Compress
+            $env:CALLS = Join-Path $TestDrive "$Scenario.log"
+            $env:FIXTURE = $Scenario
+            $status = & "$PSScriptRoot/../tooling/Get-AzdGitHubGovernanceStatus.ps1" -Repository nathanmcnulty/azd-reference -ReleaseTagValidationOnly
+            $status.scope | Should -Be 'releaseTags'
+            $status.pattern | Should -BeExactly 'refs/tags/component/**/*'
+            $status.state | Should -Be $Expected
+            foreach ($endpoint in Get-Content $env:CALLS) {
+                $endpoint | Should -Match '^repos/nathanmcnulty/azd-reference/rulesets(/123)?$'
+            }
+        } finally {
+            foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
+    }
+}

@@ -80,9 +80,10 @@ if ($manifest.id -ne $component -or $manifest.version -ne $version) {
 
 $governance = ./tooling/Get-AzdGitHubGovernanceStatus.ps1 `
   -Repository $repository `
+  -ReleaseTagValidationOnly `
   -AsJson | ConvertFrom-Json
 $tagFindings = @($governance.findings | Where-Object { $_ -match '^releaseTag' })
-if ($governance.state -eq 'unavailable' -or $tagFindings.Count -gt 0) {
+if ($governance.state -ne 'current' -or $governance.pattern -cne 'refs/tags/component/**/*' -or $tagFindings.Count -gt 0) {
   throw "Active immutable release-tag rules were not verified: $tagFindings"
 }
 ```
@@ -276,7 +277,13 @@ $release = @{
 ./tooling/Publish-AzdComponentRelease.ps1 @release
 ```
 
-The default checks the remote, ancestry, manifest, main validation, governance,
+The release check uses only the repository rulesets API. It requires an active
+`refs/tags/component/**/*` ruleset with no exclusions and both update and
+deletion blocked. Missing or unreadable protection stops publication. Run
+`Get-AzdGitHubGovernanceStatus.ps1` separately without `-ReleaseTagValidationOnly`
+for the full administrative audit.
+
+The default checks the remote, ancestry, manifest, main validation, active immutable component tag rules,
 tag availability, CLI capabilities and public signing key registration. It
 fetches main and leaves the tag namespace alone. Verify the printed identity,
 key fingerprint and commit. When ready, repeat with `-Publish` and type the

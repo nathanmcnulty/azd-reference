@@ -78,12 +78,11 @@ try {
         '--branch','main','--limit','1','--json','headSha,conclusion,url'
     ) 'Check GitHub Actions read access and gh run list --help.' | ConvertFrom-Json
     if (!$checks -or $checks.headSha -cne $Commit -or $checks.conclusion -ne 'success') { throw 'Main validation has not passed.' }
-    # The governance helper handles individual API exit codes, including optional endpoints.
-    $policy = & {
-        $PSNativeCommandUseErrorActionPreference = $false
-        & "$PSScriptRoot/Get-AzdGitHubGovernanceStatus.ps1" -Repository $repository
+    $policy = & "$PSScriptRoot/Get-AzdGitHubGovernanceStatus.ps1" -Repository $repository -ReleaseTagValidationOnly
+    if ($policy.repository -cne $repository -or $policy.scope -cne 'releaseTags' -or
+        $policy.pattern -cne 'refs/tags/component/**/*' -or $policy.state -cne 'current') {
+        throw "Cannot verify immutable component tag rules for $repository. Check ruleset access and protections. $($policy.findings)"
     }
-    if ($policy.repository -cne $repository -or $policy.state -ne 'current') { throw "Check governance findings: $($policy.findings)" }
     $key = git config --default '' --path --get user.signingkey
     if (!$key -or (git config --default '' --get gpg.format) -cne 'ssh' -or ![IO.Path]::IsPathFullyQualified($key) -or !(Test-Path -LiteralPath $key -PathType Leaf)) {
         throw 'Configure gpg.format ssh and user.signingkey with an absolute private key path.'

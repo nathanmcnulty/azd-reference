@@ -12,6 +12,8 @@ param(
 
     [switch] $CatalogValidationOnly,
 
+    [switch] $ReleaseTagValidationOnly,
+
     [switch] $CheckPublicRegistryCoverage
 )
 
@@ -217,9 +219,29 @@ function Get-ActiveRuleset {
         if ($null -eq $detail -or $detail.enforcement -ne 'active' -or $detail.target -ne $Target) {
             continue
         }
-        if (@($detail.conditions.ref_name.include) -contains $Include) { return $detail }
+        if (@($detail.conditions.ref_name.include) -ccontains $Include) { return $detail }
     }
     $null
+}
+
+function Get-ReleaseTagFinding {
+    param([string] $Name)
+
+    $pattern = if ($expectedReleaseTagPatterns.ContainsKey($Name)) {
+        [string] $expectedReleaseTagPatterns[$Name]
+    } else { [string] $policy.releaseTags.pattern }
+    $ruleset = Get-ActiveRuleset -Repository $Name -Target tag -Include $pattern
+    if ($null -eq $ruleset) { return 'releaseTagRulesetMissing' }
+    if ($ReleaseTagValidationOnly -and @($ruleset.conditions.ref_name.exclude).Count -gt 0) {
+        'releaseTagExclusionsPresent'
+    }
+    $types = @($ruleset.rules.type)
+    if ('deletion' -notin $types) { 'releaseTagDeletionNotBlocked' }
+    if ('update' -notin $types) { 'releaseTagUpdateNotBlocked' }
+}
+
+if ($ReleaseTagValidationOnly -and ($CatalogValidationOnly -or $CheckPublicRegistryCoverage)) {
+    throw 'Release tag validation cannot be combined with catalog or registry audits.'
 }
 
 $referenceRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -277,6 +299,17 @@ foreach ($repositoryName in $Repository) {
     }
 
     $findings = [System.Collections.Generic.List[string]]::new()
+    if ($ReleaseTagValidationOnly) {
+        $tagFindings = @(Get-ReleaseTagFinding -Name $repositoryName)
+        $results += [pscustomobject]@{
+            repository = $repositoryName
+            scope = 'releaseTags'
+            pattern = $expectedReleaseTagPatterns[$repositoryName]
+            state = if ($tagFindings.Count) { 'findings' } else { 'current' }
+            findings = $tagFindings
+        }
+        continue
+    }
     $metadata = Invoke-GhJson "repos/$repositoryName"
     if ($null -eq $metadata) {
         $findings.Add('repositoryUnavailable')
@@ -537,21 +570,7 @@ foreach ($repositoryName in $Repository) {
     }
 
     if ($isPublic) {
-        $tagPattern = if ($expectedReleaseTagPatterns.ContainsKey($repositoryName)) {
-            [string] $expectedReleaseTagPatterns[$repositoryName]
-        }
-        else {
-            [string] $policy.releaseTags.pattern
-        }
-        $tagRuleset = Get-ActiveRuleset -Repository $repositoryName -Target tag -Include $tagPattern
-        if ($null -eq $tagRuleset) {
-            $findings.Add('releaseTagRulesetMissing')
-        }
-        else {
-            $tagTypes = @($tagRuleset.rules.type)
-            if ('deletion' -notin $tagTypes) { $findings.Add('releaseTagDeletionNotBlocked') }
-            if ('update' -notin $tagTypes) { $findings.Add('releaseTagUpdateNotBlocked') }
-        }
+        foreach ($finding in @(Get-ReleaseTagFinding -Name $repositoryName)) { $findings.Add($finding) }
     }
 
     if ($CatalogValidationOnly) {
