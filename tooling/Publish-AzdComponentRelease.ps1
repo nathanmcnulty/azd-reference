@@ -42,7 +42,11 @@ try {
     if ($matching.Count -ne 1) { throw 'Expected a single component manifest at the reviewed commit.' }
     $checks = gh run list -R $repository --workflow validate.yml --commit $Commit --event push --branch main --limit 1 --json headSha,conclusion,url | ConvertFrom-Json
     if (!$checks -or $checks.headSha -cne $Commit -or $checks.conclusion -ne 'success') { throw 'Main validation has not passed.' }
-    $policy = & "$PSScriptRoot/Get-AzdGitHubGovernanceStatus.ps1" -Repository $repository
+    # The governance helper handles individual API exit codes, including optional endpoints.
+    $policy = & {
+        $PSNativeCommandUseErrorActionPreference = $false
+        & "$PSScriptRoot/Get-AzdGitHubGovernanceStatus.ps1" -Repository $repository
+    }
     if ($policy.repository -cne $repository -or $policy.state -ne 'current') { throw "Check governance findings: $($policy.findings)" }
     $helpText = gh attestation verify --help | Out-String
     foreach ($flag in '--source-ref','--source-digest','--signer-digest','--signer-workflow','--deny-self-hosted-runners','--cert-oidc-issuer','--predicate-type') {
