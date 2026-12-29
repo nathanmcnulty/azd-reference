@@ -80,9 +80,10 @@ if ($manifest.id -ne $component -or $manifest.version -ne $version) {
 
 $governance = ./tooling/Get-AzdGitHubGovernanceStatus.ps1 `
   -Repository $repository `
+  -ReleaseTagValidationOnly `
   -AsJson | ConvertFrom-Json
 $tagFindings = @($governance.findings | Where-Object { $_ -match '^releaseTag' })
-if ($governance.state -eq 'unavailable' -or $tagFindings.Count -gt 0) {
+if ($governance.state -ne 'current' -or $governance.pattern -cne 'refs/tags/component/**/*' -or $tagFindings.Count -gt 0) {
   throw "Active immutable release-tag rules were not verified: $tagFindings"
 }
 ```
@@ -255,3 +256,41 @@ Without `-AcceptComponentRelease`, the tool retains its offline static audit.
 The existing `-Tag` option adds only local annotated-tag/signature checking; it
 is not component-release acceptance. The explicit acceptance mode always throws
 on failure and cannot be weakened with `-FailOnFindings` omitted.
+
+## Interactive SSH publisher for Linux and WSL
+
+Use PowerShell 7.4+, Git with SSH signing, OpenSSH, Bash, and a recent GitHub
+CLI with all the attestation verification flags above. Use a clean, reviewed
+Reference checkout with a single canonical HTTPS origin. Configure Git with
+your verified email, name, `gpg.format ssh`, and an absolute `user.signingkey`
+path to an encrypted Ed25519 private key with a matching adjacent `.pub` file.
+Register the public key as a signing key on the GitHub account used for both
+`gh` and HTTPS pushes. Review the component, lifecycle status and changelog
+before proceeding. This helper handles stable version numbers only.
+
+```powershell
+$release = @{
+    Component = 'notification-contracts'
+    Version = '1.0.1'
+    Commit = '<full reviewed merge SHA>'
+}
+./tooling/Publish-AzdComponentRelease.ps1 @release
+```
+
+The release check uses only the repository rulesets API. It requires an active
+`refs/tags/component/**/*` ruleset with no exclusions and both update and
+deletion blocked. Missing or unreadable protection stops publication. Run
+`Get-AzdGitHubGovernanceStatus.ps1` separately without `-ReleaseTagValidationOnly`
+for the full administrative audit.
+
+The default checks the remote, ancestry, manifest, main validation, active immutable component tag rules,
+tag availability, CLI capabilities and public signing key registration. It
+fetches main and leaves the tag namespace alone. Verify the printed identity,
+key fingerprint and commit. When ready, repeat with `-Publish` and type the
+full requested tag at the prompt. A temporary SSH agent loads the key for
+up to 60 seconds during signing. The helper verifies the signed object, pushes
+only that object to its tag ref and follows the attestation workflow through
+the shared acceptance gate. Keep the returned evidence and bundle.
+
+If interrupted, check both local and remote refs first. If the tag reached
+GitHub, resume at **Confirm attestation** above. Never replace a published tag.
