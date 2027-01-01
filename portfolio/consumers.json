@@ -205,7 +205,7 @@
         },
         {
           "id": "maester-azd-hooks",
-          "desiredVersion": "0.1.7"
+          "desiredVersion": "1.1.0"
         },
         {
           "id": "maester-report-webapp",
@@ -234,7 +234,7 @@
         },
         {
           "id": "maester-azd-hooks",
-          "desiredVersion": "0.1.7"
+          "desiredVersion": "1.1.0"
         },
         {
           "id": "maester-caddy-viewer",
@@ -267,7 +267,7 @@
         },
         {
           "id": "maester-azd-hooks",
-          "desiredVersion": "0.1.7"
+          "desiredVersion": "3.2.0"
         },
         {
           "id": "maester-caddy-viewer",

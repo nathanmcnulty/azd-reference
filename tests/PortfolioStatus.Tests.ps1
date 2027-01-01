@@ -1,3 +1,19 @@
+Describe 'Maester hook portfolio targets' {
+    It 'tracks the <ConsumerId> host contract at <Version>' -ForEach @(
+        @{ ConsumerId = 'azd-maester-azureautomation'; Version = '1.1.0' }
+        @{ ConsumerId = 'azd-maester-functionapp'; Version = '1.1.0' }
+        @{ ConsumerId = 'azd-maester-containerappjob'; Version = '3.2.0' }
+        @{ ConsumerId = 'azd-maester-azuredevops'; Version = '4.6.0' }
+    ) {
+        $registry = Get-Content -LiteralPath "$PSScriptRoot/../portfolio/consumers.json" -Raw | ConvertFrom-Json
+        $consumer = @($registry.consumers | Where-Object id -CEQ $ConsumerId)
+        $consumer.Count | Should -Be 1
+        $hooks = @($consumer[0].components | Where-Object id -CEQ 'maester-azd-hooks')
+        $hooks.Count | Should -Be 1
+        $hooks[0].desiredVersion | Should -BeExactly $Version
+    }
+}
+
 Describe 'Portfolio component status' {
     BeforeAll {
         $script:repoRoot = Split-Path $PSScriptRoot -Parent
@@ -271,6 +287,34 @@ Describe 'Portfolio component status' {
         $data.components[0].sourceRevision = '0123456789abcdef0123456789abcdef01234567'
         $data | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $lockPath -Encoding utf8NoBOM
         (@(& $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath))[0].state | Should -Be 'sourceRevisionMismatch'
+    }
+
+    It 'keeps a matching source-only pin out of release acceptance and update selection' {
+        git -C $reference tag --delete "component/deployment-validation/v$currentVersion" | Out-Null
+        $LASTEXITCODE | Should -Be 0
+        git -C $reference update-ref refs/remotes/origin/main $releaseRevision
+        $LASTEXITCODE | Should -Be 0
+
+        $result = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath
+        $result.installedVersion | Should -BeExactly $result.desiredVersion
+        $result.state | Should -BeExactly 'installedReleaseTagMissing'
+        $result.findings | Should -Contain "desiredReleaseTagMissing:deployment-validation@$currentVersion"
+        $result.findings | Should -Contain "installedReleaseTagMissing:deployment-validation@$currentVersion"
+        { & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -FailOnFindings } |
+            Should -Throw '*portfolio contains*'
+
+        $readiness = & $statusTool -PortfolioRoot $portfolioRoot -RegistryPath $registryPath -ComponentReleaseReadiness
+        $readiness.acceptance | Should -BeExactly 'notChecked'
+        $readiness.components[0].state | Should -BeExactly 'sourceOnly'
+        $readiness.components[0].tag.state | Should -BeExactly 'missing'
+
+        & (Join-Path $reference 'tooling/Get-AzdPortfolioUpdateCandidates.ps1') -PortfolioRoot $portfolioRoot `
+            -RegistryPath $registryPath -ConsumerId 'consumer-one' -AsJson | Should -BeExactly '[]'
+        {
+            & (Join-Path $reference 'tooling/Update-AzdPortfolio.ps1') -PortfolioRoot $portfolioRoot `
+                -RegistryPath $registryPath -ConsumerId 'consumer-one' -Component 'deployment-validation' `
+                -Version $currentVersion -Operation Plan
+        } | Should -Throw '*Reviewed component tag does not exist*'
     }
 
     It 'still reports an outdated version when its installed release tag is unavailable' {
