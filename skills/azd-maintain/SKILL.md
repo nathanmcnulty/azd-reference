@@ -9,6 +9,14 @@ Honor the scope already given. Don't ask again for routine steps covered by it. 
 
 Run the affected checks in the repository validation workflow. Check component locks before changing shared files. Edit canonical components in azd-reference, sync only intended consumers, and keep other versions pinned. Validate the standalone result after azd init. Keep deployment independent of Paseo.
 
+## Disposable validation
+
+Check existing PRs and linked worktrees first. Use one worktree per independent change. Keep clones and build trees out of the portfolio root, shared caches and deployment state.
+
+For foreground Linux checks that only need a committed source export, run the [scratch helper](scripts/check-in-scratch) from the solution. For example, with AZD_REFERENCE set to the absolute Reference checkout path, run `~/.local/bin/paseo-scratch "$AZD_REFERENCE/skills/azd-maintain/scripts/check-in-scratch" bash -c 'npm ci && npm test'`. It prints the checked SHA and removes its private export and temporary outputs on exit. Git archive excludes untracked files, submodule contents and export-ignored files. Use a linked worktree for checks that need those inputs or Git history. This helper does not sandbox code or clear credentials.
+
+Before handing off, retain the PR, revision, results and required evidence. Remove your own disposable outputs even on failure. Remove clean merged worktrees with `git worktree remove` after checking ignored files and active users. For anything retained, record its owner, purpose and cleanup trigger. Pending signatures normally need only a published revision and evidence. Verify unique commits against current remote and PR refs before classifying work as unpublished.
+
 ## Pre-merge regression testing
 
 For changes affecting deployed behavior, including dependencies and hooks, test the proposed revision on the lab side before merging. For documentation or tooling changes, exercise the affected output locally. Never run unreviewed external PR code with lab credentials.

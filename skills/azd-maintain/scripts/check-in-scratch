@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run a foreground check against a committed Git export on a Paseo Linux worker.
+set -euo pipefail
+umask 077
+if (( $# == 0 )) || [[ ${PASEO_SCRATCH:-} != /* || ! -d $PASEO_SCRATCH || ! -O $PASEO_SCRATCH || -L $PASEO_SCRATCH ]]; then
+    echo 'Usage: paseo-scratch /path/to/check-in-scratch COMMAND [ARG ...]' >&2
+    exit 2
+fi
+revision=$(git rev-parse --verify HEAD)
+if ! git diff --quiet "$revision" -- :/; then
+    echo 'Commit tracked edits before checking an export.' >&2
+    exit 2
+fi
+stage=$(mktemp -d -- "$PASEO_SCRATCH/azd.XXXXXXXX")
+cleanup() {
+    rm -rf --one-file-system -- "$stage" || { echo "Check retained files in $stage" >&2; exit 1; }
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+export TMPDIR="$stage/tmp" TMP="$stage/tmp" TEMP="$stage/tmp" CARGO_TARGET_DIR="$stage/target"
+mkdir "$stage/src" "$TMPDIR"
+echo "Checking Git export $revision" >&2
+git archive --format=tar "$revision" | tar -xf - -C "$stage/src"
+(cd "$stage/src" && "$@")
