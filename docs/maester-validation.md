@@ -116,3 +116,39 @@ The older maintenance lines preserve host-specific permission and cleanup
 contracts. Keep the current default component intact when merging their
 history. Upgrades require independent host review. Reproducing a lock does
 not authorize a deployment or establish [release acceptance](component-releases.md).
+
+### Portfolio targets and release qualification
+
+The portfolio targets the host contracts recorded in these standalone `main`
+locks, checked on 2027-01-01 against Reference main
+`94a5eee0479d1a7abc91506cca203e37cb7d8c6b`.
+
+| Host | Observed main lock | Hook target | Locked Reference revision | Release evidence |
+| --- | --- | --- | --- | --- |
+| Azure Automation | [`b6946ce`](https://github.com/nathanmcnulty/azd-maester-azureautomation/blob/b6946ceea7db84890fd74153116058920d0d19db/azd-components.lock.json) | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` | Source-only |
+| Function App | [`ac11a8b`](https://github.com/nathanmcnulty/azd-maester-functionapp/blob/ac11a8b154eba6ccbf956964eb31e466898f3700/azd-components.lock.json) | 1.1.0 | `867ff96cf4fa2eff930ed5dedc46f9cb3b952047` | Source-only |
+| Container Apps Job | [`067e82b`](https://github.com/nathanmcnulty/azd-maester-containerappjob/blob/067e82b6d9b5da09cb5878e3cf105ccc6189200a/azd-components.lock.json) | 3.2.0 | `7165cf937b625eefc4a48a9091baf56c8b820dae` | Source-only |
+| Azure DevOps | [`4a8ba4b`](https://github.com/nathanmcnulty/azd-maester-azuredevops/blob/4a8ba4b8aa5278b274f4a661aac7265cb683778a/azd-components.lock.json) | 4.6.0 | `40013324a7025303a1520da5bef07761f4329caf` | GitHub-verified signed tag and [successful attestation workflow](https://github.com/nathanmcnulty/azd-reference/actions/runs/52636481784) |
+
+The three corrected targets replace obsolete 0.1.7 entries. The 1.1.0 and
+3.2.0 source commits are ancestors of Reference main and reproduce their
+host lock payloads. Their canonical release tags are absent. Matching locks
+still report `installedReleaseTagMissing` with both installed and desired
+tag findings. Strict drift audits fail, matching rows produce no update
+candidate, and explicit update planning requires the missing tag. Release
+readiness reports `acceptance: notChecked`.
+
+The current publisher, `Publish-AzdComponentRelease.ps1`, requires a successful
+`validate.yml` run from a push to `main` at the exact release commit. GitHub
+returned no matching runs for either historical source commit. Both commits
+are ineligible for signing through the current publisher.
+
+To qualify these host contracts, prepare a separately reviewed patch for each
+maintenance line. Review the manifest, target mappings and payload hashes for
+each affected host. Land a release commit with the matching manifest and
+obtain a successful `validate.yml` run on that exact `main` push before
+using the [component release process](component-releases.md). Run
+`Test-AzdReleaseIntegrity.ps1 -AcceptComponentRelease` with the exact tag,
+reviewed commit and actual bundle before adoption. Missing evidence keeps the
+release unqualified. Any consumer change requires its own review and validation
+of that host's lifecycle, permissions and cleanup.
